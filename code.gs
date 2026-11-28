@@ -111,8 +111,8 @@ var DEFAULT_SETTINGS = [
   },
   {
     key: 'gemini_model',
-    value: 'gemini-3-flash-preview',
-    description: 'Model Gemini untuk ekstraksi dan analisis tanya-jawab (contoh: gemini-3-flash-preview, gemini-3.1-pro-preview, gemini-2.5-flash).',
+    value: 'gemini-2.5-flash',
+    description: 'Model Gemini untuk analisis tanya-jawab (Rekomendasi Free Tier: gemini-2.5-flash, gemini-3-flash-preview, gemini-2.5-flash-lite).',
   },
   {
     key: 'rate_limit_max_requests',
@@ -1415,7 +1415,9 @@ function extractFileToChunks_(savedFile, bytes, mimeType, ext, fileName, setting
     return chunkTabularRows_(rows, 'CSV');
   }
 
-  // 3. PDF & Gambar (JPG / PNG / WEBP) -> Ekstraksi presisi via Gemini Multimodal
+  // 3. PDF & Gambar (JPG / PNG / WEBP)
+  // Prioritas 1: Google Drive OCR bawaan (GRATIS, tanpa memakan kuota Gemini API!)
+  // Prioritas 2: Fallback ke Gemini Multimodal Flash bila Drive OCR tidak tersedia/kosong
   if (
     ext === 'pdf' ||
     ext === 'jpg' ||
@@ -1425,11 +1427,21 @@ function extractFileToChunks_(savedFile, bytes, mimeType, ext, fileName, setting
     mimeType === 'application/pdf' ||
     mimeType.indexOf('image/') === 0
   ) {
+    var isPdf = ext === 'pdf' || mimeType === 'application/pdf';
+    try {
+      var driveOcrChunks = extractPdfOrImageViaDriveOcr_(savedFile, isPdf);
+      if (driveOcrChunks && driveOcrChunks.length > 0) {
+        return driveOcrChunks;
+      }
+    } catch (ocrErr) {
+      // Lanjut ke fallback Gemini Multimodal bila Drive OCR gagal
+    }
+
     var effectiveMime = mimeType;
     if (ext === 'pdf') effectiveMime = 'application/pdf';
     if (ext === 'jpg' || ext === 'jpeg') effectiveMime = 'image/jpeg';
     if (ext === 'png') effectiveMime = 'image/png';
-    return extractBinaryWithGemini_(bytes, effectiveMime, fileName, ext === 'pdf', modelName);
+    return extractBinaryWithGemini_(bytes, effectiveMime, fileName, isPdf, modelName);
   }
 
   // 4. Office Files (DOCX/DOC, XLSX/XLS, PPTX/PPT) via Drive API Conversion
@@ -1444,6 +1456,113 @@ function extractFileToChunks_(savedFile, bytes, mimeType, ext, fileName, setting
   }
 
   throw new Error('Format berkas .' + ext + ' belum didukung.');
+}
+
+/**
+ * Ekstraksi teks PDF & Gambar menggunakan OCR bawaan Google Drive API (Gratis, 0 kuota Gemini).
+ * Mendeteksi pemisah halaman (Page Break) untuk sitasi Halaman 1, Halaman 2, dst.
+ */
+function extractPdfOrImageViaDriveOcr_(savedFile, isPdf) {
+  if (typeof Drive === 'undefined' || !Drive.Files) {
+    throw new Error('Drive API belum diaktifkan.');
+  }
+
+  var blob = savedFile.getBlob();
+  var resource = {
+    name: '[TEMP_OCR] ' + savedFile.getName(),
+    title: '[TEMP_OCR] ' + savedFile.getName(),
+    mimeType: 'application/vnd.google-apps.document',
+  };
+
+  var created;
+  if (typeof Drive.Files.create === 'function') {
+    created = Drive.Files.create(resource, blob, { ocrLanguage: 'id' });
+  } else if (typeof Drive.Files.insert === 'function') {
+    created = Drive.Files.insert(resource, blob, {
+      ocr: true,
+      ocrLanguage: 'id',
+      convert: true,
+    });
+  } else {
+    throw new Error('Metode OCR Drive API tidak tersedia.');
+  }
+
+  var tempId = created.id;
+  try {
+    var doc = DocumentApp.openById(tempId);
+    var body = doc.getBody();
+    var numChildren = body.getNumChildren();
+    var pages = [];
+    var currentLines = [];
+
+    for (var i = 0; i < numChildren; i++) {
+      var child = body.getChild(i);
+      var type = child.getType();
+      var hasPageBreak = false;
+
+      if (type === DocumentApp.ElementType.PARAGRAPH) {
+        var para = child.asParagraph();
+        if (para.findElement(DocumentApp.ElementType.PAGE_BREAK)) {
+          hasPageBreak = true;
+        }
+        var txt = para.getText().trim();
+        if (txt) currentLines.push(txt);
+      } else if (type === DocumentApp.ElementType.LIST_ITEM) {
+        var li = child.asListItem().getText().trim();
+        if (li) currentLines.push('• ' + li);
+      } else if (type === DocumentApp.ElementType.TABLE) {
+        currentLines.push(tableToText_(child.asTable()));
+      } else if (type === DocumentApp.ElementType.PAGE_BREAK) {
+        hasPageBreak = true;
+      }
+
+      if (hasPageBreak && currentLines.length > 0) {
+        pages.push(currentLines.join('\n'));
+        currentLines = [];
+      }
+    }
+    if (currentLines.length > 0) {
+      pages.push(currentLines.join('\n'));
+    }
+
+    if (pages.length === 0) {
+      return [];
+    }
+
+    if (!isPdf) {
+      return [
+        {
+          location: 'Gambar (OCR)',
+          text: pages.join('\n\n'),
+        },
+      ];
+    }
+
+    // Jika PDF menghasilkan pemisah halaman alami, jadikan 1 chunk per halaman (atau pecah bila sangat panjang)
+    if (pages.length > 1) {
+      var pageChunks = [];
+      pages.forEach(function (pageText, idx) {
+        var clean = pageText.trim();
+        if (!clean) return;
+        if (clean.length <= 3500) {
+          pageChunks.push({
+            location: 'Halaman ' + (idx + 1),
+            text: clean,
+          });
+        } else {
+          var sub = chunkPlainText_(clean, 'Halaman ' + (idx + 1) + ' Bagian');
+          pageChunks = pageChunks.concat(sub);
+        }
+      });
+      return pageChunks;
+    }
+
+    return chunkPlainText_(pages[0], 'Halaman/Bagian');
+  } finally {
+    try {
+      DriveApp.getFileById(tempId).setTrashed(true);
+    } catch (e) {}
+  }
 }
 
 function extractBinaryWithGemini_(bytes, mimeType, fileName, isPdf, modelName) {
@@ -1927,22 +2046,38 @@ function callGeminiMultimodal_(modelName, prompt, mimeType, base64Data) {
 }
 
 function resolveActiveGeminiModel_(rawModel) {
-  var cleaned = String(rawModel || 'gemini-3-flash-preview')
+  var cleaned = String(rawModel || 'gemini-2.5-flash')
     .trim()
     .replace(/^models\//i, '')
     .replace(/[^a-zA-Z0-9._-]/g, '');
 
   // Pemetaan otomatis bila tab Settings masih menyimpan model lama yang sudah ditutup Google
   var retiredMap = {
-    'gemini-2.5-pro': 'gemini-3.1-pro-preview',
-    'gemini-2.0-flash': 'gemini-3-flash-preview',
-    'gemini-2.0-pro': 'gemini-3.1-pro-preview',
-    'gemini-1.5-flash': 'gemini-3-flash-preview',
-    'gemini-1.5-pro': 'gemini-3.1-pro-preview',
-    'gemini-pro': 'gemini-3.1-pro-preview',
+    'gemini-2.5-pro': 'gemini-2.5-flash',
+    'gemini-2.0-flash': 'gemini-2.5-flash',
+    'gemini-2.0-pro': 'gemini-2.5-flash',
+    'gemini-1.5-flash': 'gemini-2.5-flash',
+    'gemini-1.5-pro': 'gemini-2.5-flash',
+    'gemini-pro': 'gemini-2.5-flash',
   };
 
-  return retiredMap[cleaned] || cleaned || 'gemini-3-flash-preview';
+  return retiredMap[cleaned] || cleaned || 'gemini-2.5-flash';
+}
+
+function buildModelFallbackChain_(primaryModel) {
+  var candidates = [
+    resolveActiveGeminiModel_(primaryModel),
+    'gemini-2.5-flash',
+    'gemini-3-flash-preview',
+    'gemini-2.5-flash-lite',
+  ];
+  var unique = [];
+  candidates.forEach(function (m) {
+    if (m && unique.indexOf(m) === -1) {
+      unique.push(m);
+    }
+  });
+  return unique;
 }
 
 function executeGeminiRequest_(modelName, payloadObj) {
@@ -1952,58 +2087,72 @@ function executeGeminiRequest_(modelName, payloadObj) {
     throw new Error('GEMINI_API_KEY belum diatur pada Script Properties di Google Apps Script.');
   }
 
-  var safeModel = resolveActiveGeminiModel_(modelName);
-  var url =
-    'https://generativelanguage.googleapis.com/v1beta/models/' +
-    encodeURIComponent(safeModel) +
-    ':generateContent';
-
-  var maxAttempts = 3;
+  var modelsToTry = buildModelFallbackChain_(modelName);
   var lastErr = '';
-  for (var attempt = 1; attempt <= maxAttempts; attempt++) {
-    var resp = UrlFetchApp.fetch(url, {
-      method: 'post',
-      contentType: 'application/json',
-      headers: {
-        'x-goog-api-key': apiKey,
-      },
-      payload: JSON.stringify(payloadObj),
-      muteHttpExceptions: true,
-    });
 
-    var code = resp.getResponseCode();
-    var body = resp.getContentText();
+  for (var mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
+    var currentModel = modelsToTry[mIdx];
+    var url =
+      'https://generativelanguage.googleapis.com/v1beta/models/' +
+      encodeURIComponent(currentModel) +
+      ':generateContent';
 
-    if (code >= 200 && code < 300) {
-      var parsed = JSON.parse(body);
-      var text =
-        parsed &&
-        parsed.candidates &&
-        parsed.candidates[0] &&
-        parsed.candidates[0].content &&
-        parsed.candidates[0].content.parts
-          ? parsed.candidates[0].content.parts
-              .map(function (p) {
-                return p.text || '';
-              })
-              .join('')
-              .trim()
-          : '';
-      if (!text) {
-        throw new Error('Gemini mengembalikan respons kosong.');
+    for (var attempt = 1; attempt <= 2; attempt++) {
+      var resp = UrlFetchApp.fetch(url, {
+        method: 'post',
+        contentType: 'application/json',
+        headers: {
+          'x-goog-api-key': apiKey,
+        },
+        payload: JSON.stringify(payloadObj),
+        muteHttpExceptions: true,
+      });
+
+      var code = resp.getResponseCode();
+      var body = resp.getContentText();
+
+      if (code >= 200 && code < 300) {
+        var parsed = JSON.parse(body);
+        var text =
+          parsed &&
+          parsed.candidates &&
+          parsed.candidates[0] &&
+          parsed.candidates[0].content &&
+          parsed.candidates[0].content.parts
+            ? parsed.candidates[0].content.parts
+                .map(function (p) {
+                  return p.text || '';
+                })
+                .join('')
+                .trim()
+            : '';
+        if (!text) {
+          throw new Error('Gemini mengembalikan respons kosong.');
+        }
+        return text;
       }
-      return text;
-    }
 
-    lastErr = 'Gemini API HTTP ' + code + ': ' + body.slice(0, 350);
-    if (code === 429 || code >= 500) {
-      Utilities.sleep(attempt * 1200);
-      continue;
+      lastErr = 'Gemini API (' + currentModel + ') HTTP ' + code + ': ' + body.slice(0, 320);
+
+      // Jika model tidak tersedia (404) atau kuota free tier model = 0 (429), langsung coba model cadangan berikutnya
+      if (code === 404 || (code === 429 && body.indexOf('limit: 0') !== -1)) {
+        break;
+      }
+
+      if (code === 429 || code >= 500) {
+        Utilities.sleep(attempt * 1200);
+        continue;
+      }
+
+      // Error autentikasi (400/401/403) langsung hentikan
+      throw new Error(lastErr);
     }
-    break;
   }
 
-  throw new Error(lastErr || 'Gagal menghubungi Gemini API.');
+  throw new Error(
+    'Kuota Gemini API pada kunci Anda sedang habis atau dibatasi (HTTP 429). Silakan tunggu 1 menit, pilih model gemini-2.5-flash di Pengaturan, atau periksa kuota di https://ai.dev/rate-limit. Detail: ' +
+      lastErr
+  );
 }
 
 /**

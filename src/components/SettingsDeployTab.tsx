@@ -47,7 +47,7 @@ const EMPTY_SETTINGS: BotSettings = {
   trigger_keyword: 'duwd-tanya',
   drive_folder_id: '',
   drive_folder_url: '',
-  gemini_model: 'gemini-3-flash-preview',
+  gemini_model: 'gemini-2.5-flash',
   rate_limit_max_requests: '5',
   rate_limit_window_minutes: '5',
   rate_limit_cooldown_seconds: '15',
@@ -97,7 +97,7 @@ export function SettingsDeployTab({
     if (dashboard?.settings) {
       const incomingModel =
         dashboard.settings.gemini_model === 'gemini-2.5-pro'
-          ? 'gemini-3.1-pro-preview'
+          ? 'gemini-2.5-flash'
           : dashboard.settings.gemini_model || EMPTY_SETTINGS.gemini_model;
       setForm({
         ...EMPTY_SETTINGS,
@@ -424,20 +424,21 @@ export function SettingsDeployTab({
                   onChange={(e) => setForm({ ...form, gemini_model: e.target.value })}
                   className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
                 >
+                  <option value="gemini-2.5-flash">
+                    gemini-2.5-flash (Stabil · Free Tier Rekomendasi)
+                  </option>
                   <option value="gemini-3-flash-preview">
-                    gemini-3-flash-preview (Cepat &amp; Rekomendasi)
+                    gemini-3-flash-preview (Cepat · Free Tier)
+                  </option>
+                  <option value="gemini-2.5-flash-lite">
+                    gemini-2.5-flash-lite (Ringan · Kuota Free Tier Besar)
                   </option>
                   <option value="gemini-3.1-pro-preview">
-                    gemini-3.1-pro-preview (Analitis Mendalam)
-                  </option>
-                  <option value="gemini-2.5-flash">gemini-2.5-flash (Stabil &amp; Cepat)</option>
-                  <option value="gemini-3.1-flash-lite-preview">
-                    gemini-3.1-flash-lite-preview (Ringan &amp; Hemat)
+                    gemini-3.1-pro-preview (Mendalam · Khusus Billing/Berbayar)
                   </option>
                 </select>
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Pilih Flash untuk kecepatan tinggi atau 3.1 Pro untuk sintesis lintas dokumen
-                  kompleks.
+                  Untuk API Key gratis, gunakan seri Flash. Model 3.1 Pro membutuhkan Billing aktif.
                 </p>
               </div>
 
