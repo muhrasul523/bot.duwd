@@ -571,14 +571,21 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
   ensureAllSheets_(ss);
   var settings = getSettingsMap_(ss);
 
-  var payloadKeys =
-    payload && typeof payload === 'object'
-      ? Object.keys(payload)
-          .filter(function (k) {
-            return !/secret|token|api_?key|password/i.test(k);
-          })
-          .join(', ')
-      : '';
+  var payloadKeys = '';
+  if (payload && typeof payload === 'object') {
+    var topKeys = Object.keys(payload).filter(function (k) {
+      return !/secret|token|api_?key|password/i.test(k);
+    });
+    payloadKeys = topKeys.join(', ');
+    if (payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)) {
+      var dataKeys = Object.keys(payload.data).filter(function (k) {
+        return !/secret|token|api_?key|password/i.test(k);
+      });
+      if (dataKeys.length > 0) {
+        payloadKeys += ' | data[' + dataKeys.join(', ') + ']';
+      }
+    }
+  }
 
   var msg = normalizeMiposMessage_(payload);
 
@@ -834,25 +841,61 @@ function normalizeMiposMessage_(payload) {
       '';
   }
   if (!text) {
+    var dataTextVal =
+      typeof data.text === 'string'
+        ? data.text
+        : data.text && typeof data.text === 'object' && typeof data.text.body === 'string'
+        ? data.text.body
+        : '';
+    var rootTextVal =
+      typeof root.text === 'string'
+        ? root.text
+        : root.text && typeof root.text === 'object' && typeof root.text.body === 'string'
+        ? root.text.body
+        : '';
     text =
-      data.text ||
+      dataTextVal ||
       data.body ||
       data.pesan ||
       data.content ||
       (data.messageData && data.messageData.text) ||
       (typeof root.message === 'string' ? root.message : '') ||
-      (typeof root.text === 'string' ? root.text : '') ||
+      rootTextVal ||
       (typeof root.pesan === 'string' ? root.pesan : '') ||
       '';
   }
 
+  // Deteksi otomatis nilai mana pun yang berakhiran @g.us di dalam keyObj / data / root
+  var scannedGroupJid = '';
+  var scanTargets = [keyObj, data, root];
+  for (var sIdx = 0; sIdx < scanTargets.length && !scannedGroupJid; sIdx++) {
+    var obj = scanTargets[sIdx];
+    if (!obj || typeof obj !== 'object') continue;
+    var objKeys = Object.keys(obj);
+    for (var kIdx = 0; kIdx < objKeys.length; kIdx++) {
+      var val = obj[objKeys[kIdx]];
+      if (typeof val === 'string' && val.indexOf('@g.us') !== -1) {
+        scannedGroupJid = val.trim();
+        break;
+      }
+    }
+  }
+
   var remoteJid = String(
-    keyObj.remoteJid ||
+    scannedGroupJid ||
+      keyObj.remoteJid ||
       data.remoteJid ||
       data.chat_id ||
       data.chatId ||
+      data.chatJid ||
+      data.chat_jid ||
       data.group_id ||
       data.groupId ||
+      data.groupJid ||
+      data.group_jid ||
+      data.jid ||
+      data.group ||
+      data.chat ||
       root.group_id ||
       root.groupId ||
       root.chat_id ||
@@ -876,15 +919,17 @@ function normalizeMiposMessage_(payload) {
 
   var isGroup =
     Boolean(data.isGroup || data.is_group || root.isGroup || root.is_group) ||
+    Boolean(scannedGroupJid) ||
     remoteJid.indexOf('@g.us') !== -1 ||
     senderRaw.indexOf('@g.us') !== -1;
 
   var finalGroupId = isGroup
-    ? remoteJid.indexOf('@g.us') !== -1
-      ? remoteJid
-      : senderRaw.indexOf('@g.us') !== -1
-      ? senderRaw
-      : remoteJid || senderRaw
+    ? scannedGroupJid ||
+      (remoteJid.indexOf('@g.us') !== -1
+        ? remoteJid
+        : senderRaw.indexOf('@g.us') !== -1
+        ? senderRaw
+        : remoteJid || senderRaw)
     : '';
 
   var finalSenderId = senderRaw
@@ -1077,9 +1122,14 @@ function sendMiposMessage_(settings, target, messageText, isGroup) {
 
   var bodyObj = {
     api_key: apiKey,
+    recipient_type: isGroup ? 'group' : 'individual',
+    to: target,
     target: target,
     number: target,
-    to: target,
+    type: 'text',
+    text: {
+      body: messageText,
+    },
     message: messageText,
     is_group: Boolean(isGroup),
   };
@@ -2523,6 +2573,26 @@ function formatDateWita_(dateObj) {
 }
 
 /**
+ * Menormalkan nilai tanggal yang dibaca dari Google Sheets (bisa berupa objek Date
+ * atau string "Sat Nov 28 2026...") kembali ke format string bersih "yyyy-MM-dd".
+ */
+function normalizeDateWitaValue_(rawVal) {
+  if (rawVal instanceof Date && !isNaN(rawVal.getTime())) {
+    return formatDateWita_(rawVal);
+  }
+  var s = String(rawVal === undefined || rawVal === null ? '' : rawVal).trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    return s;
+  }
+  var parsed = new Date(s);
+  if (!isNaN(parsed.getTime())) {
+    return formatDateWita_(parsed);
+  }
+  return s;
+}
+
+/**
  * Mencatat pemakaian kuota Gemini API harian per model ke tab QuotaUsage (header dinamis).
  */
 function recordQuotaUsage_(modelName, outcome, inputTokens, outputTokens, totalTokens) {
@@ -2539,7 +2609,7 @@ function recordQuotaUsage_(modelName, outcome, inputTokens, outputTokens, totalT
     var found = null;
     for (var i = rows.length - 1; i >= 0; i--) {
       if (
-        String(rows[i].date_wita || '').trim() === today &&
+        normalizeDateWitaValue_(rows[i].date_wita) === today &&
         String(rows[i].model_name || '').trim() === cleanModel
       ) {
         found = rows[i];
@@ -2556,7 +2626,7 @@ function recordQuotaUsage_(modelName, outcome, inputTokens, outputTokens, totalT
 
     if (!found) {
       appendRowByHeader_(sheet, {
-        date_wita: today,
+        date_wita: "'" + today,
         model_name: cleanModel,
         requests_total: 1,
         requests_success: incSuccess,
@@ -2570,6 +2640,7 @@ function recordQuotaUsage_(modelName, outcome, inputTokens, outputTokens, totalT
       });
     } else {
       updateRowByHeader_(sheet, found._rowNumber, {
+        date_wita: "'" + today,
         requests_total: (Number(found.requests_total) || 0) + 1,
         requests_success: (Number(found.requests_success) || 0) + incSuccess,
         requests_429: (Number(found.requests_429) || 0) + inc429,
@@ -2602,7 +2673,7 @@ function recordWaSentQuota_(ss, modelName, count) {
     var found = null;
     for (var i = rows.length - 1; i >= 0; i--) {
       if (
-        String(rows[i].date_wita || '').trim() === today &&
+        normalizeDateWitaValue_(rows[i].date_wita) === today &&
         String(rows[i].model_name || '').trim() === cleanModel
       ) {
         found = rows[i];
@@ -2612,7 +2683,7 @@ function recordWaSentQuota_(ss, modelName, count) {
 
     if (!found) {
       appendRowByHeader_(sheet, {
-        date_wita: today,
+        date_wita: "'" + today,
         model_name: cleanModel,
         requests_total: 0,
         requests_success: 0,
@@ -2626,6 +2697,7 @@ function recordWaSentQuota_(ss, modelName, count) {
       });
     } else {
       updateRowByHeader_(sheet, found._rowNumber, {
+        date_wita: "'" + today,
         wa_messages_sent: (Number(found.wa_messages_sent) || 0) + delta,
         last_updated_wita: nowWita,
       });
@@ -2637,6 +2709,7 @@ function recordWaSentQuota_(ss, modelName, count) {
 
 /**
  * Menyusun ringkasan kuota harian & riwayat lengkap per model untuk dashboard frontend.
+ * Menggabungkan otomatis baris bertanggal & bermodel sama agar angka selalu akurat.
  */
 function buildQuotaSummaryAndHistory_(ss, settings) {
   var sheet = ensureSheetHeaders_(ss, SHEET_NAMES.QUOTA_USAGE, SHEET_SCHEMAS.QuotaUsage);
@@ -2660,37 +2733,72 @@ function buildQuotaSummaryAndHistory_(ss, settings) {
   var allTimeReq = 0;
   var allTimeTok = 0;
 
-  var cleanHistory = rows
-    .map(function (r) {
-      var rec = {
-        date_wita: String(r.date_wita || '').trim(),
-        model_name: String(r.model_name || '').trim(),
-        requests_total: Number(r.requests_total) || 0,
-        requests_success: Number(r.requests_success) || 0,
-        requests_429: Number(r.requests_429) || 0,
-        requests_error: Number(r.requests_error) || 0,
-        input_tokens: Number(r.input_tokens) || 0,
-        output_tokens: Number(r.output_tokens) || 0,
-        total_tokens: Number(r.total_tokens) || 0,
-        wa_messages_sent: Number(r.wa_messages_sent) || 0,
-        last_updated_wita: String(r.last_updated_wita || '').trim(),
+  var groupedMap = {};
+  var groupedKeys = [];
+
+  rows.forEach(function (r) {
+    var normDate = normalizeDateWitaValue_(r.date_wita);
+    var model = String(r.model_name || '').trim() || 'gemini-2.5-flash';
+    var key = normDate + '|' + model;
+
+    var reqTotal = Number(r.requests_total) || 0;
+    var reqSuccess = Number(r.requests_success) || 0;
+    var req429 = Number(r.requests_429) || 0;
+    var reqError = Number(r.requests_error) || 0;
+    var inTok = Number(r.input_tokens) || 0;
+    var outTok = Number(r.output_tokens) || 0;
+    var totTok = Number(r.total_tokens) || 0;
+    var waSent = Number(r.wa_messages_sent) || 0;
+    var updatedWita = String(r.last_updated_wita || '').trim();
+
+    if (!groupedMap[key]) {
+      groupedMap[key] = {
+        date_wita: normDate,
+        model_name: model,
+        requests_total: 0,
+        requests_success: 0,
+        requests_429: 0,
+        requests_error: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        wa_messages_sent: 0,
+        last_updated_wita: updatedWita,
       };
+      groupedKeys.push(key);
+    }
 
-      allTimeReq += rec.requests_total;
-      allTimeTok += rec.total_tokens;
+    var target = groupedMap[key];
+    target.requests_total += reqTotal;
+    target.requests_success += reqSuccess;
+    target.requests_429 += req429;
+    target.requests_error += reqError;
+    target.input_tokens += inTok;
+    target.output_tokens += outTok;
+    target.total_tokens += totTok;
+    target.wa_messages_sent += waSent;
+    if (updatedWita) {
+      target.last_updated_wita = updatedWita;
+    }
 
-      if (rec.date_wita === today) {
-        todayReqTotal += rec.requests_total;
-        todayReqSuccess += rec.requests_success;
-        todayReq429 += rec.requests_429;
-        todayReqError += rec.requests_error;
-        todayInTok += rec.input_tokens;
-        todayOutTok += rec.output_tokens;
-        todayTotTok += rec.total_tokens;
-        todayWaSent += rec.wa_messages_sent;
-      }
+    allTimeReq += reqTotal;
+    allTimeTok += totTok;
 
-      return rec;
+    if (normDate === today) {
+      todayReqTotal += reqTotal;
+      todayReqSuccess += reqSuccess;
+      todayReq429 += req429;
+      todayReqError += reqError;
+      todayInTok += inTok;
+      todayOutTok += outTok;
+      todayTotTok += totTok;
+      todayWaSent += waSent;
+    }
+  });
+
+  var cleanHistory = groupedKeys
+    .map(function (k) {
+      return groupedMap[k];
     })
     .reverse()
     .slice(0, 90);
