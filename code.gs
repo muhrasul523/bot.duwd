@@ -640,6 +640,11 @@ function isAdminAction_(action) {
     testQuery: 1,
     sendQuotaAlertNow: 1,
     testAdminGroupMessage: 1,
+    addApiKey: 1,
+    toggleApiKeyStatus: 1,
+    reorderApiKey: 1,
+    resetApiKeyCooldown: 1,
+    deleteApiKey: 1,
   };
   return Boolean(allowed[String(action || '')]);
 }
@@ -3220,6 +3225,7 @@ function maskApiKey_(rawKey) {
 function sanitizeApiError_(errText) {
   return String(errText || '')
     .replace(/AIza[0-9A-Za-z_-]{12,}/g, 'AIza••••(disembunyikan)')
+    .replace(/AQ\.[0-9A-Za-z._-]{12,}/g, 'AQ.••••(disembunyikan)')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 260);
@@ -3483,9 +3489,9 @@ function handleAddApiKey_(ss, payload) {
     var label = String(payload.label || '').trim();
     var notes = String(payload.notes || '').trim();
 
-    if (rawKey.length < 20 || /\s/.test(rawKey) || !/^[A-Za-z0-9_-]+$/.test(rawKey)) {
+    if (rawKey.length < 20 || /\s/.test(rawKey) || !/^[A-Za-z0-9._-]+$/.test(rawKey)) {
       throw new Error(
-        'Format Gemini API Key tidak valid. Pastikan salin kunci utuh dari Google AI Studio (diawali AIza...) tanpa spasi.'
+        'Format Gemini API Key tidak valid. Pastikan salin kunci utuh dari Google AI Studio (AIza... atau AQ....) tanpa spasi.'
       );
     }
 

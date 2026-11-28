@@ -73,7 +73,7 @@ export function ApiKeyPoolSection({
       onNotify(
         'error',
         'Format API Key terlalu pendek',
-        'Salin kunci lengkap dari Google AI Studio (diawali AIza...) tanpa spasi.'
+        'Salin kunci lengkap dari Google AI Studio (AIza... atau AQ....) tanpa spasi.'
       );
       return;
     }
@@ -323,7 +323,7 @@ export function ApiKeyPoolSection({
                   required
                   value={keyInput}
                   onChange={(e) => setKeyInput(e.target.value)}
-                  placeholder="AIzaSy..."
+                  placeholder="AIzaSy... atau AQ.Ab8..."
                   className="w-full min-h-[44px] pl-3.5 pr-11 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
                 />
                 <button
