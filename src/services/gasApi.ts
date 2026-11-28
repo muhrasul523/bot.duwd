@@ -1,6 +1,10 @@
 import type { BotSettings, DashboardPayload, DocumentRecord, DocumentStatus } from '../types';
 
 const STORAGE_URL_KEY = 'duwd_tanya_gas_webapp_url';
+const STORAGE_FAVICON_KEY = 'duwd_tanya_site_favicon';
+
+const DEFAULT_FAVICON_SVG =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230071E3'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-weight='700' font-size='26' fill='white'%3ED%3C/text%3E%3C/svg%3E";
 
 export function loadSavedWebAppUrl(): string {
   try {
@@ -21,6 +25,118 @@ export function saveWebAppUrl(url: string): void {
   } catch {
     // Ignore storage quota / private mode restrictions
   }
+}
+
+export function isSafeFaviconDataUrl(dataUrl: string): boolean {
+  return /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(dataUrl.trim());
+}
+
+export function loadSavedFavicon(): string {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_FAVICON_KEY) || '';
+    return isSafeFaviconDataUrl(raw) ? raw : '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveFaviconLocally(dataUrl: string): void {
+  try {
+    const clean = dataUrl.trim();
+    if (clean && isSafeFaviconDataUrl(clean)) {
+      window.localStorage.setItem(STORAGE_FAVICON_KEY, clean);
+    } else {
+      window.localStorage.removeItem(STORAGE_FAVICON_KEY);
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+export function applyDocumentFavicon(dataUrl?: string): void {
+  const clean = (dataUrl || '').trim();
+  const href = clean && isSafeFaviconDataUrl(clean) ? clean : DEFAULT_FAVICON_SVG;
+
+  let link = document.getElementById('app-favicon') as HTMLLinkElement | null;
+  if (!link) {
+    link = document.querySelector("link[rel~='icon']") as HTMLLinkElement | null;
+  }
+  if (!link) {
+    link = document.createElement('link');
+    link.id = 'app-favicon';
+    link.rel = 'icon';
+    document.head.appendChild(link);
+  }
+  link.type = href.startsWith('data:image/png') ? 'image/png' : 'image/svg+xml';
+  link.href = href;
+
+  let appleIcon = document.querySelector("link[rel='apple-touch-icon']") as HTMLLinkElement | null;
+  if (!appleIcon) {
+    appleIcon = document.createElement('link');
+    appleIcon.rel = 'apple-touch-icon';
+    document.head.appendChild(appleIcon);
+  }
+  appleIcon.href = href;
+}
+
+/**
+ * Mengonversi berkas logo (PNG/JPG/WEBP/ICO/SVG) ke PNG 128x128 yang ringan & aman
+ * agar cocok untuk favicon browser sekaligus muat di sel Google Sheets Settings.
+ */
+export function rasterizeImageToFaviconPng(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/') && !/\.(ico|png|jpe?g|webp|svg)$/i.test(file.name)) {
+      reject(new Error('Format berkas harus berupa gambar (PNG, JPG, WEBP, ICO, atau SVG).'));
+      return;
+    }
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const size = 128;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          reject(new Error('Browser tidak mendukung pemrosesan gambar kanvas.'));
+          return;
+        }
+        ctx.clearRect(0, 0, size, size);
+        const scale = Math.min(size / img.width, size / img.height);
+        const drawW = img.width * scale;
+        const drawH = img.height * scale;
+        const offsetX = (size - drawW) / 2;
+        const offsetY = (size - drawH) / 2;
+        ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
+
+        const pngDataUrl = canvas.toDataURL('image/png');
+        URL.revokeObjectURL(objectUrl);
+        if (pngDataUrl.length > 42000) {
+          // Fallback ke ukuran 64x64 jika gambar sangat detail
+          const smallCanvas = document.createElement('canvas');
+          smallCanvas.width = 64;
+          smallCanvas.height = 64;
+          const sCtx = smallCanvas.getContext('2d');
+          if (sCtx) {
+            sCtx.drawImage(canvas, 0, 0, 64, 64);
+            resolve(smallCanvas.toDataURL('image/png'));
+            return;
+          }
+        }
+        resolve(pngDataUrl);
+      } catch (err) {
+        URL.revokeObjectURL(objectUrl);
+        reject(err instanceof Error ? err : new Error('Gagal memproses gambar logo.'));
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Gambar logo tidak dapat dibaca. Coba gunakan berkas PNG atau JPG.'));
+    };
+    img.src = objectUrl;
+  });
 }
 
 export function extractDriveIdFromInput(raw: string): string {

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   FileText,
   History,
@@ -13,7 +13,14 @@ import { DocumentsTab } from './components/DocumentsTab';
 import { LogsTab } from './components/LogsTab';
 import { OverviewTab } from './components/OverviewTab';
 import { SettingsDeployTab } from './components/SettingsDeployTab';
-import { fetchDashboard, loadSavedWebAppUrl, saveWebAppUrl } from './services/gasApi';
+import {
+  applyDocumentFavicon,
+  fetchDashboard,
+  loadSavedFavicon,
+  loadSavedWebAppUrl,
+  saveFaviconLocally,
+  saveWebAppUrl,
+} from './services/gasApi';
 import type { AppTab, ConnectionConfig, DashboardPayload, ToastNotice } from './types';
 
 const NAV_ITEMS: { id: AppTab; label: string; shortLabel: string; icon: typeof LayoutDashboard }[] =
@@ -35,6 +42,21 @@ export default function App() {
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
+
+  useEffect(() => {
+    const cached = loadSavedFavicon();
+    if (cached) {
+      applyDocumentFavicon(cached);
+    }
+  }, []);
+
+  useEffect(() => {
+    const remoteFavicon = dashboard?.settings?.site_favicon_data;
+    if (remoteFavicon !== undefined) {
+      saveFaviconLocally(remoteFavicon);
+      applyDocumentFavicon(remoteFavicon);
+    }
+  }, [dashboard?.settings?.site_favicon_data]);
 
   const notify = useCallback(
     (kind: ToastNotice['kind'], title: string, message?: string) => {

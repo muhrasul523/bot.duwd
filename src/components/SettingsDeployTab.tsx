@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Code2,
@@ -6,7 +6,9 @@ import {
   Database,
   Download,
   FolderOpen,
+  ImagePlus,
   Link2,
+  RotateCcw,
   Save,
   ShieldCheck,
   SlidersHorizontal,
@@ -19,9 +21,13 @@ import {
   SCRIPT_PROPERTIES_GUIDE,
 } from '../data/sheetsSchema';
 import {
+  applyDocumentFavicon,
   extractDriveIdFromInput,
   initSpreadsheetStructure,
+  loadSavedFavicon,
+  rasterizeImageToFaviconPng,
   saveBotSettings,
+  saveFaviconLocally,
 } from '../services/gasApi';
 import type { BotSettings, ConnectionConfig, DashboardPayload } from '../types';
 
@@ -41,7 +47,7 @@ const EMPTY_SETTINGS: BotSettings = {
   trigger_keyword: 'duwd-tanya',
   drive_folder_id: '',
   drive_folder_url: '',
-  gemini_model: 'gemini-2.5-flash',
+  gemini_model: 'gemini-3-flash-preview',
   rate_limit_max_requests: '5',
   rate_limit_window_minutes: '5',
   rate_limit_cooldown_seconds: '15',
@@ -54,6 +60,7 @@ const EMPTY_SETTINGS: BotSettings = {
   mipos_send_endpoint: 'https://wa.mipos.id/api/send-message',
   mipos_device_id: '',
   system_instruction_extra: '',
+  site_favicon_data: '',
 };
 
 export function SettingsDeployTab({
@@ -70,7 +77,12 @@ export function SettingsDeployTab({
   const [urlInput, setUrlInput] = useState(connection.webAppUrl);
   const [tokenInput, setTokenInput] = useState(connection.adminToken);
 
-  const [form, setForm] = useState<BotSettings>(dashboard?.settings || EMPTY_SETTINGS);
+  const faviconInputRef = useRef<HTMLInputElement | null>(null);
+  const [form, setForm] = useState<BotSettings>(() => ({
+    ...EMPTY_SETTINGS,
+    ...(dashboard?.settings || {}),
+    site_favicon_data: dashboard?.settings?.site_favicon_data || loadSavedFavicon(),
+  }));
   const [savingSettings, setSavingSettings] = useState(false);
   const [initializingSheets, setInitializingSheets] = useState(false);
 
@@ -83,9 +95,46 @@ export function SettingsDeployTab({
 
   useEffect(() => {
     if (dashboard?.settings) {
-      setForm({ ...EMPTY_SETTINGS, ...dashboard.settings });
+      const incomingModel =
+        dashboard.settings.gemini_model === 'gemini-2.5-pro'
+          ? 'gemini-3.1-pro-preview'
+          : dashboard.settings.gemini_model || EMPTY_SETTINGS.gemini_model;
+      setForm({
+        ...EMPTY_SETTINGS,
+        ...dashboard.settings,
+        gemini_model: incomingModel,
+        site_favicon_data: dashboard.settings.site_favicon_data || loadSavedFavicon(),
+      });
     }
   }, [dashboard?.settings]);
+
+  async function handleFaviconFilePicked(file: File | null) {
+    if (!file) return;
+    try {
+      const pngDataUrl = await rasterizeImageToFaviconPng(file);
+      setForm((prev) => ({ ...prev, site_favicon_data: pngDataUrl }));
+      saveFaviconLocally(pngDataUrl);
+      applyDocumentFavicon(pngDataUrl);
+      onNotify(
+        'success',
+        'Favicon berhasil dipasang di browser',
+        connection.connected
+          ? 'Klik "Simpan Pengaturan ke Sheet" agar favicon tersinkron ke semua perangkat.'
+          : 'Favicon aktif di browser ini. Hubungkan GAS & simpan agar tersimpan di Google Sheets.'
+      );
+    } catch (err) {
+      onNotify('error', 'Gagal memproses logo favicon', err instanceof Error ? err.message : '');
+    } finally {
+      if (faviconInputRef.current) faviconInputRef.current.value = '';
+    }
+  }
+
+  function handleResetFavicon() {
+    setForm((prev) => ({ ...prev, site_favicon_data: '' }));
+    saveFaviconLocally('');
+    applyDocumentFavicon('');
+    onNotify('info', 'Favicon dikembalikan ke bawaan');
+  }
 
   async function handleConnectSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -375,10 +424,21 @@ export function SettingsDeployTab({
                   onChange={(e) => setForm({ ...form, gemini_model: e.target.value })}
                   className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
                 >
-                  <option value="gemini-2.5-flash">gemini-2.5-flash (Cepat &amp; Presisi)</option>
-                  <option value="gemini-2.5-pro">gemini-2.5-pro (Analitis Mendalam)</option>
-                  <option value="gemini-3-flash-preview">gemini-3-flash-preview</option>
+                  <option value="gemini-3-flash-preview">
+                    gemini-3-flash-preview (Cepat &amp; Rekomendasi)
+                  </option>
+                  <option value="gemini-3.1-pro-preview">
+                    gemini-3.1-pro-preview (Analitis Mendalam)
+                  </option>
+                  <option value="gemini-2.5-flash">gemini-2.5-flash (Stabil &amp; Cepat)</option>
+                  <option value="gemini-3.1-flash-lite-preview">
+                    gemini-3.1-flash-lite-preview (Ringan &amp; Hemat)
+                  </option>
                 </select>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Pilih Flash untuk kecepatan tinggi atau 3.1 Pro untuk sintesis lintas dokumen
+                  kompleks.
+                </p>
               </div>
 
               <div>
@@ -393,6 +453,9 @@ export function SettingsDeployTab({
                   onChange={(e) => setForm({ ...form, max_context_chunks: e.target.value })}
                   className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
                 />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Jumlah halaman/bagian paling relevan yang dibaca AI per pertanyaan (ideal: 12–20).
+                </p>
               </div>
 
               <div>
@@ -406,14 +469,22 @@ export function SettingsDeployTab({
                   placeholder="Kosongkan jika hanya 1 perangkat"
                   className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
                 />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Diisi jika akun MiPOS memiliki lebih dari satu nomor WhatsApp terhubung.
+                </p>
               </div>
             </div>
 
             {/* Rate Limiter Controls */}
             <div className="pt-4 border-t border-slate-200/75 space-y-4">
-              <p className="text-xs font-semibold text-slate-900">
-                Pembatas Request (Rate Limiter per Pengirim / Grup)
-              </p>
+              <div>
+                <p className="text-xs font-semibold text-slate-900">
+                  Pembatas Request (Rate Limiter per Pengirim / Grup)
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Melindungi kuota API Gemini &amp; mencegah spam di grup WhatsApp secara otomatis.
+                </p>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -427,6 +498,9 @@ export function SettingsDeployTab({
                     onChange={(e) => setForm({ ...form, rate_limit_max_requests: e.target.value })}
                     className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
                   />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Batas jumlah pertanyaan maksimal dalam 1 siklus waktu (misal: 5 kali).
+                  </p>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -442,6 +516,9 @@ export function SettingsDeployTab({
                     }
                     className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
                   />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Rentang waktu hitung kuota sebelum reset ke 0 lagi (misal: tiap 5 menit).
+                  </p>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -457,6 +534,9 @@ export function SettingsDeployTab({
                     }
                     className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
                   />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Jarak waktu minimal antar 2 pertanyaan beruntun dari pengirim/grup sama.
+                  </p>
                 </div>
               </div>
 
@@ -513,6 +593,60 @@ export function SettingsDeployTab({
                   placeholder="Contoh: Gunakan sapaan resmi Departemen Urusan Wilayah dan Daerah"
                   className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
                 />
+              </div>
+            </div>
+
+            {/* Favicon / Logo Portal Uploader */}
+            <div className="pt-4 border-t border-slate-200/75 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-4">
+                <div className="w-12 h-12 rounded-2xl border border-slate-200 bg-white flex items-center justify-center overflow-hidden shrink-0">
+                  {form.site_favicon_data ? (
+                    <img
+                      src={form.site_favicon_data}
+                      alt="Pratinjau Favicon Portal DUWD"
+                      className="w-10 h-10 object-contain"
+                    />
+                  ) : (
+                    <span className="font-display text-lg font-bold text-[#0071E3]">D</span>
+                  )}
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-slate-900">
+                    Favicon Tab Browser (Logo Wahdah Islamiyah)
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Unggah logo PNG/JPG/WEBP/ICO/SVG. Otomatis dioptimalkan ke 128×128 px dan
+                    disimpan ke tab Settings Google Sheets.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <input
+                  ref={faviconInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/x-icon,image/svg+xml,.ico"
+                  className="hidden"
+                  onChange={(e) => handleFaviconFilePicked(e.target.files?.[0] || null)}
+                />
+                <button
+                  type="button"
+                  onClick={() => faviconInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                >
+                  <ImagePlus className="w-3.5 h-3.5 text-[#0071E3]" />
+                  Unggah Logo Favicon
+                </button>
+                {form.site_favicon_data && (
+                  <button
+                    type="button"
+                    onClick={handleResetFavicon}
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-600 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Reset
+                  </button>
+                )}
               </div>
             </div>
 

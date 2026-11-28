@@ -111,8 +111,8 @@ var DEFAULT_SETTINGS = [
   },
   {
     key: 'gemini_model',
-    value: 'gemini-2.5-flash',
-    description: 'Model Gemini untuk ekstraksi dan analisis tanya-jawab (contoh: gemini-2.5-flash, gemini-2.5-pro).',
+    value: 'gemini-3-flash-preview',
+    description: 'Model Gemini untuk ekstraksi dan analisis tanya-jawab (contoh: gemini-3-flash-preview, gemini-3.1-pro-preview, gemini-2.5-flash).',
   },
   {
     key: 'rate_limit_max_requests',
@@ -163,6 +163,11 @@ var DEFAULT_SETTINGS = [
     key: 'system_instruction_extra',
     value: '',
     description: 'Opsional: Catatan tambahan gaya bahasa resmi DUWD (tanpa melonggarkan aturan anti-halusinasi).',
+  },
+  {
+    key: 'site_favicon_data',
+    value: '',
+    description: 'Data PNG base64 favicon kustom portal web (misal: Logo Wahdah Islamiyah).',
   },
 ];
 
@@ -1335,7 +1340,16 @@ function handleDocumentUpload_(ss, payload) {
   var nowWita = formatWita_(new Date());
 
   // Ekstraksi isi dokumen per halaman/slide/sheet/baris
-  var extractedChunks = extractFileToChunks_(savedFile, bytes, mimeType, ext, fileName, settings);
+  var extractedChunks;
+  try {
+    extractedChunks = extractFileToChunks_(savedFile, bytes, mimeType, ext, fileName, settings);
+  } catch (extractErr) {
+    // Hapus berkas sementara di Drive agar tidak menumpuk duplikat saat ekstraksi gagal
+    try {
+      savedFile.setTrashed(true);
+    } catch (cleanupErr) {}
+    throw extractErr;
+  }
 
   if (!extractedChunks || extractedChunks.length === 0) {
     extractedChunks = [
@@ -1912,6 +1926,25 @@ function callGeminiMultimodal_(modelName, prompt, mimeType, base64Data) {
   return executeGeminiRequest_(modelName, payload);
 }
 
+function resolveActiveGeminiModel_(rawModel) {
+  var cleaned = String(rawModel || 'gemini-3-flash-preview')
+    .trim()
+    .replace(/^models\//i, '')
+    .replace(/[^a-zA-Z0-9._-]/g, '');
+
+  // Pemetaan otomatis bila tab Settings masih menyimpan model lama yang sudah ditutup Google
+  var retiredMap = {
+    'gemini-2.5-pro': 'gemini-3.1-pro-preview',
+    'gemini-2.0-flash': 'gemini-3-flash-preview',
+    'gemini-2.0-pro': 'gemini-3.1-pro-preview',
+    'gemini-1.5-flash': 'gemini-3-flash-preview',
+    'gemini-1.5-pro': 'gemini-3.1-pro-preview',
+    'gemini-pro': 'gemini-3.1-pro-preview',
+  };
+
+  return retiredMap[cleaned] || cleaned || 'gemini-3-flash-preview';
+}
+
 function executeGeminiRequest_(modelName, payloadObj) {
   var props = PropertiesService.getScriptProperties();
   var apiKey = (props.getProperty('GEMINI_API_KEY') || '').trim();
@@ -1919,7 +1952,7 @@ function executeGeminiRequest_(modelName, payloadObj) {
     throw new Error('GEMINI_API_KEY belum diatur pada Script Properties di Google Apps Script.');
   }
 
-  var safeModel = (modelName || 'gemini-2.5-flash').replace(/[^a-zA-Z0-9._-]/g, '');
+  var safeModel = resolveActiveGeminiModel_(modelName);
   var url =
     'https://generativelanguage.googleapis.com/v1beta/models/' +
     encodeURIComponent(safeModel) +

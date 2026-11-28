@@ -58,6 +58,7 @@ export interface BotSettings {
   mipos_send_endpoint: string;
   mipos_device_id: string;
   system_instruction_extra: string;
+  site_favicon_data?: string;
 }
 
 export interface DashboardSummary {
