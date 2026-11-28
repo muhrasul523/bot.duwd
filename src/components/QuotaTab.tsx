@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Loader2,
   RefreshCw,
   Send,
   Settings2,
@@ -107,7 +108,7 @@ export function QuotaTab({
       h.wa_messages_sent,
       h.last_updated_wita,
     ]);
-    exportRowsToCsv(`duwd-tanya-kuota-${quota?.todayWita || 'riwayat'}.csv`, headers, rows);
+    exportRowsToCsv(`duwd-wa-bot-kuota-${quota?.todayWita || 'riwayat'}.csv`, headers, rows);
     onNotify('success', 'Riwayat kuota berhasil diunduh (CSV)');
   }
 
@@ -166,8 +167,12 @@ export function QuotaTab({
               onClick={onRefresh}
               className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-60 whitespace-nowrap cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Segarkan Data
+              {loading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              {loading ? 'Memuat...' : 'Perbarui'}
             </button>
           </div>
         )}
@@ -324,6 +329,12 @@ export function QuotaTab({
                         : 'Nonaktif'}
                     </dd>
                   </div>
+                  <div className="py-2.5 flex items-center justify-between gap-4">
+                    <dt className="text-slate-500">Perintah Cepat di Grup</dt>
+                    <dd className="font-mono text-xs text-slate-800 text-right">
+                      {dashboard?.settings?.quota_check_keywords || 'cek kuota'}
+                    </dd>
+                  </div>
                 </dl>
               </div>
 
@@ -354,7 +365,11 @@ export function QuotaTab({
                   onClick={handleSendQuotaNow}
                   className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-xl bg-[#0071E3] text-white text-xs font-semibold hover:bg-[#0062C4] disabled:opacity-50 whitespace-nowrap cursor-pointer"
                 >
-                  <Send className="w-3.5 h-3.5" />
+                  {sendingReport ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
                   {sendingReport ? 'Mengirim...' : 'Kirim Update Kuota Sekarang'}
                 </button>
               </div>

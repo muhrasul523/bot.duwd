@@ -6,6 +6,7 @@ import {
   FileText,
   FolderOpen,
   Link2,
+  Loader2,
   Power,
   RefreshCw,
   Search,
@@ -33,6 +34,8 @@ import type {
 interface DocumentsTabProps {
   connection: ConnectionConfig;
   dashboard: DashboardPayload | null;
+  loading: boolean;
+  onRefresh: () => void;
   onDashboardUpdate: (data: DashboardPayload) => void;
   onNotify: (kind: 'success' | 'error' | 'info', title: string, message?: string) => void;
   onNavigate: (tab: AppTab) => void;
@@ -54,6 +57,8 @@ function safeHttpsUrl(url?: string): string | null {
 export function DocumentsTab({
   connection,
   dashboard,
+  loading,
+  onRefresh,
   onDashboardUpdate,
   onNotify,
   onNavigate,
@@ -303,9 +308,9 @@ export function DocumentsTab({
         doc.doc_id
       );
       onDashboardUpdate(updated);
-      onNotify('success', 'Indeks Google Sheets diperbarui', `${doc.file_name} berhasil disinkronkan.`);
+      onNotify('success', 'Indeks Google Sheets diperbarui', `${doc.file_name} berhasil diperbarui.`);
     } catch (err) {
-      onNotify('error', 'Gagal menyinkronkan Sheet', err instanceof Error ? err.message : '');
+      onNotify('error', 'Gagal memperbarui Sheet', err instanceof Error ? err.message : '');
     } finally {
       setBusyDocId(null);
     }
@@ -350,29 +355,47 @@ export function DocumentsTab({
           </p>
         </div>
 
-        {driveFolderId ? (
-          driveFolderLink && (
-            <a
-              href={driveFolderLink}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 text-xs font-semibold text-[#0071E3] hover:underline whitespace-nowrap shrink-0"
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          {driveFolderId ? (
+            driveFolderLink && (
+              <a
+                href={driveFolderLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0071E3] hover:underline whitespace-nowrap"
+              >
+                <FolderOpen className="w-4 h-4" />
+                Folder Drive ({driveFolderId.slice(0, 10)}...)
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )
+          ) : (
+            <button
+              type="button"
+              onClick={() => onNavigate('settings')}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700 hover:underline whitespace-nowrap cursor-pointer"
             >
               <FolderOpen className="w-4 h-4" />
-              Folder Target Drive ({driveFolderId.slice(0, 10)}...)
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
-          )
-        ) : (
-          <button
-            type="button"
-            onClick={() => onNavigate('settings')}
-            className="inline-flex items-center gap-2 text-xs font-semibold text-amber-700 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <FolderOpen className="w-4 h-4" />
-            Atur Folder Google Drive Target di Pengaturan
-          </button>
-        )}
+              Atur Folder Google Drive
+            </button>
+          )}
+
+          {connection.connected && (
+            <button
+              type="button"
+              disabled={loading}
+              onClick={onRefresh}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/90 text-xs font-semibold text-slate-800 hover:bg-white disabled:opacity-60 whitespace-nowrap cursor-pointer"
+            >
+              {loading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0071E3]" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              {loading ? 'Memuat...' : 'Perbarui'}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Upload & Link Sheet Grid */}
@@ -511,7 +534,11 @@ export function DocumentsTab({
               disabled={!selectedFile || uploadProgress.active}
               className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-2xl bg-[#0071E3] text-white text-sm font-semibold hover:bg-[#0062C4] disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <UploadCloud className="w-4 h-4" />
+              {uploadProgress.active ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <UploadCloud className="w-4 h-4" />
+              )}
               {uploadProgress.active ? 'Memproses...' : 'Unggah & Indeks Sekarang'}
             </button>
           </div>
@@ -529,7 +556,7 @@ export function DocumentsTab({
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Daftarkan tautan atau ID Google Sheets yang sudah ada (misal daftar program,
-                anggaran, atau direktori wilayah) agar bisa disinkronkan ulang kapan saja.
+                anggaran, atau direktori wilayah) agar bisa diperbarui kapan saja.
               </p>
             </div>
 
@@ -578,7 +605,11 @@ export function DocumentsTab({
             disabled={!sheetUrlInput.trim() || linkingSheet}
             className="w-full inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-2xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap cursor-pointer"
           >
-            <Link2 className="w-4 h-4" />
+            {linkingSheet ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Link2 className="w-4 h-4" />
+            )}
             {linkingSheet ? 'Membaca & Mengindeks...' : 'Daftarkan & Indeks Sheet'}
           </button>
         </form>
@@ -728,8 +759,12 @@ export function DocumentsTab({
                         onClick={() => handleSyncSheet(doc)}
                         className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
                       >
-                        <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? 'animate-spin' : ''}`} />
-                        Sinkronkan
+                        {isBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0071E3]" />
+                        ) : (
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        )}
+                        Perbarui Indeks
                       </button>
                     )}
 
@@ -739,7 +774,11 @@ export function DocumentsTab({
                       onClick={() => handleToggleStatus(doc)}
                       className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
                     >
-                      <Power className="w-3.5 h-3.5" />
+                      {isBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0071E3]" />
+                      ) : (
+                        <Power className="w-3.5 h-3.5" />
+                      )}
                       {doc.status === 'ACTIVE' ? 'Nonaktifkan' : 'Aktifkan'}
                     </button>
 
@@ -759,8 +798,9 @@ export function DocumentsTab({
                           type="button"
                           disabled={isBusy}
                           onClick={() => handleConfirmDelete(doc, false)}
-                          className="min-h-[40px] px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 whitespace-nowrap cursor-pointer"
+                          className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 disabled:opacity-50 whitespace-nowrap cursor-pointer"
                         >
+                          {isBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                           Hapus Indeks Saja
                         </button>
                         {doc.source_mode === 'drive_upload' && (
@@ -768,8 +808,9 @@ export function DocumentsTab({
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleConfirmDelete(doc, true)}
-                            className="min-h-[40px] px-3 py-1.5 rounded-xl bg-rose-800 text-white text-xs font-semibold hover:bg-rose-900 whitespace-nowrap cursor-pointer"
+                            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl bg-rose-800 text-white text-xs font-semibold hover:bg-rose-900 disabled:opacity-50 whitespace-nowrap cursor-pointer"
                           >
+                            {isBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                             + Sampah Drive
                           </button>
                         )}

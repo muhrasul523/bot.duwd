@@ -28,7 +28,7 @@ export interface ChatLogRecord {
   question: string;
   answer: string;
   citations: string;
-  status: 'SENT' | 'RATE_LIMITED' | 'NOT_FOUND' | 'ERROR' | 'TEST_OK';
+  status: 'SENT' | 'RATE_LIMITED' | 'NOT_FOUND' | 'ERROR' | 'TEST_OK' | 'QUOTA_EXHAUSTED';
   response_ms: number;
   error_detail: string;
 }
@@ -119,6 +119,22 @@ export interface BotSettings {
   quota_daily_limit_tokens?: string;
   quota_notify_enabled?: string;
   quota_notify_mode?: string;
+  quota_low_threshold_pct?: string;
+  quota_check_keywords?: string;
+  quota_exhausted_message?: string;
+  super_admin_numbers?: string;
+  admin_numbers?: string;
+  admin_directory_sheet_url?: string;
+  admin_max_words?: string;
+  admin_max_requests?: string;
+  admin_window_minutes?: string;
+  admin_cooldown_seconds?: string;
+  admin_max_chunks?: string;
+  public_max_words?: string;
+  public_max_requests?: string;
+  public_window_minutes?: string;
+  public_cooldown_seconds?: string;
+  public_max_chunks?: string;
 }
 
 export interface DashboardSummary {
@@ -137,6 +153,9 @@ export interface DashboardSummary {
   triggerKeyword: string;
   geminiModel: string;
   serverTimeWita: string;
+  superAdminCount?: number;
+  adminCount?: number;
+  avgResponseMs?: number;
 }
 
 export interface DashboardPayload {

@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  Loader2,
   MessageSquare,
   RefreshCw,
   RotateCcw,
@@ -27,6 +28,7 @@ const STATUS_LABELS: Record<ChatLogRecord['status'], { label: string; colorClass
   TEST_OK: { label: 'Uji Web', colorClass: 'text-[#0071E3]' },
   NOT_FOUND: { label: 'Tidak Ditemukan', colorClass: 'text-amber-700' },
   RATE_LIMITED: { label: 'Dibatasi', colorClass: 'text-amber-700' },
+  QUOTA_EXHAUSTED: { label: 'Bot Istirahat (Kuota Habis)', colorClass: 'text-rose-700' },
   ERROR: { label: 'Gagal', colorClass: 'text-rose-700' },
 };
 
@@ -68,7 +70,7 @@ export function LogsTab({
       return;
     }
     exportRowsToCsv(
-      `duwd-tanya-chatlogs-${new Date().toISOString().slice(0, 10)}.csv`,
+      `duwd-wa-bot-riwayat-${new Date().toISOString().slice(0, 10)}.csv`,
       [
         'Log ID',
         'Waktu (WITA)',
@@ -149,8 +151,12 @@ export function LogsTab({
             disabled={!connection.connected || loading}
             className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Muat Ulang
+            {loading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" />
+            )}
+            {loading ? 'Memuat...' : 'Perbarui'}
           </button>
         </div>
       </div>
@@ -333,8 +339,12 @@ export function LogsTab({
               onClick={() => handleResetRateLimit('__ALL__')}
               className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap self-start cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Reset Semua Batas
+              {resettingActor === '__ALL__' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0071E3]" />
+              ) : (
+                <RotateCcw className="w-3.5 h-3.5" />
+              )}
+              {resettingActor === '__ALL__' ? 'Mereset...' : 'Reset Semua Batas'}
             </button>
           )}
         </div>
@@ -378,9 +388,13 @@ export function LogsTab({
                         type="button"
                         disabled={resettingActor === rl.actor_key}
                         onClick={() => handleResetRateLimit(rl.actor_key)}
-                        className="inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        className="inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
                       >
-                        <RotateCcw className="w-3 h-3" />
+                        {resettingActor === rl.actor_key ? (
+                          <Loader2 className="w-3 h-3 animate-spin text-[#0071E3]" />
+                        ) : (
+                          <RotateCcw className="w-3 h-3" />
+                        )}
                         Reset
                       </button>
                     </td>

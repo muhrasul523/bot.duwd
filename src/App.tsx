@@ -5,6 +5,7 @@ import {
   History,
   KeyRound,
   LayoutDashboard,
+  Loader2,
   MessageSquareText,
   Settings2,
   UploadCloud,
@@ -135,7 +136,7 @@ export default function App() {
     } catch (err) {
       notify(
         'error',
-        'Gagal menyinkronkan data',
+        'Gagal memperbarui data',
         err instanceof Error ? err.message : ''
       );
     } finally {
@@ -173,7 +174,7 @@ export default function App() {
             onClick={() => setActiveTab('overview')}
             className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            DUWD Tanya Bot
+            DUWD - WA BOT
           </button>
 
           {/* Zone 2: 5 Clean Single-Line Text Navigation Links (Desktop) */}
@@ -212,6 +213,15 @@ export default function App() {
             </button>
           </div>
         </div>
+        {loading && (
+          <div
+            role="progressbar"
+            aria-label="Memuat data terbaru"
+            className="h-0.5 w-full bg-sky-100 overflow-hidden"
+          >
+            <div className="h-full w-1/2 bg-[#0071E3] animate-pulse mx-auto rounded-full" />
+          </div>
+        )}
       </header>
 
       {/* Main Content Container */}
@@ -226,7 +236,7 @@ export default function App() {
             <input
               type="text"
               name="username"
-              value="admin-duwd-tanya-bot"
+              value="admin-duwd-wa-bot"
               readOnly
               autoComplete="username"
               tabIndex={-1}
@@ -254,8 +264,9 @@ export default function App() {
               <button
                 type="submit"
                 disabled={loading}
-                className="inline-flex items-center justify-center min-h-[38px] px-4 py-1.5 rounded-xl bg-[#0071E3] text-white text-xs font-semibold hover:bg-[#0062C4] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-4 py-1.5 rounded-xl bg-[#0071E3] text-white text-xs font-semibold hover:bg-[#0062C4] disabled:opacity-60 whitespace-nowrap cursor-pointer"
               >
+                {loading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 {loading ? 'Menyambung...' : 'Hubungkan'}
               </button>
             </div>
@@ -276,6 +287,8 @@ export default function App() {
           <DocumentsTab
             connection={connection}
             dashboard={dashboard}
+            loading={loading}
+            onRefresh={handleRefresh}
             onDashboardUpdate={setDashboard}
             onNotify={notify}
             onNavigate={setActiveTab}
@@ -286,6 +299,7 @@ export default function App() {
           <BotTesterTab
             connection={connection}
             dashboard={dashboard}
+            loading={loading}
             onRefreshLogs={handleRefresh}
             onNotify={notify}
             onNavigate={setActiveTab}
@@ -322,10 +336,12 @@ export default function App() {
             connection={connection}
             dashboard={dashboard}
             connecting={loading}
+            loading={loading}
             prefillAdminGroup={prefillAdminGroup}
             onClearPrefillAdminGroup={handleClearPrefillAdminGroup}
             onConnect={handleConnect}
             onDisconnect={handleDisconnect}
+            onRefresh={handleRefresh}
             onDashboardUpdate={setDashboard}
             onNotify={notify}
           />
@@ -335,8 +351,8 @@ export default function App() {
       {/* Quiet Desktop Footer */}
       <footer className="hidden md:block border-t border-slate-200/70 py-5">
         <div className="max-w-7xl mx-auto px-6 lg:px-8 flex items-center justify-between text-xs text-slate-500">
-          <span>Departemen Urusan Wilayah dan Daerah (DUWD) · DUWD Tanya Bot</span>
-          <span>bot.duwd.web.id · Backend Google Apps Script &amp; Google Sheets</span>
+          <span>Departemen Urusan Wilayah dan Daerah (DUWD) · DUWD - WA BOT</span>
+          <span>bot.duwd.web.id · Layanan Arsip &amp; Asisten WhatsApp</span>
         </div>
       </footer>
 

@@ -25,7 +25,7 @@ export const GOOGLE_SHEETS_SCHEMA: SheetTabSpec[] = [
       { name: 'status', purpose: 'Status indeks (ACTIVE / INACTIVE)', example: 'ACTIVE' },
       { name: 'total_chunks', purpose: 'Jumlah halaman/slide/bagian terindeks', example: '14' },
       { name: 'uploaded_by', purpose: 'Nama pengunggah atau admin', example: 'Admin DUWD' },
-      { name: 'uploaded_at_wita', purpose: 'Waktu unggah / sinkronisasi (WITA)', example: '2026-11-28 09:15:22 WITA' },
+      { name: 'uploaded_at_wita', purpose: 'Waktu unggah / pembaruan (WITA)', example: '2026-11-28 09:15:22 WITA' },
       { name: 'notes', purpose: 'Catatan singkat klasifikasi dokumen', example: 'Regulasi induk pembinaan daerah' },
     ],
   },
@@ -154,10 +154,10 @@ export interface DeployStep {
 export const DEPLOY_STEPS: DeployStep[] = [
   {
     step: 1,
-    title: 'Siapkan Folder Google Drive & Google Sheets Database',
+    title: 'Siapkan Folder Google Drive & Google Sheets Induk',
     details: [
-      'Buat satu folder khusus di Google Drive (misal: "DUWD Tanya Bot - Dokumen Sumber"), lalu salin tautan atau Folder ID-nya.',
-      'Buat satu file Google Sheets baru (misal: "DB DUWD Tanya Bot"). Biarkan kosong; seluruh 5 tab dan header kolom akan dibuat otomatis oleh skrip.',
+      'Buat satu folder khusus di Google Drive (misal: "DUWD - WA BOT - Arsip Sumber"), lalu salin tautan atau Folder ID-nya.',
+      'Buat satu file Google Sheets baru (misal: "Indeks DUWD - WA BOT"). Biarkan kosong; seluruh 6 tab dan header kolom akan dibuat otomatis oleh skrip.',
     ],
   },
   {
@@ -165,9 +165,9 @@ export const DEPLOY_STEPS: DeployStep[] = [
     title: 'Salin code.gs ke Google Apps Script & Aktifkan Drive API',
     details: [
       'Dari Google Sheets tersebut, buka menu Extensions > Apps Script.',
-      'Hapus isi default editor, lalu tempel seluruh isi file code.gs (bisa disalin dari bagian Kode Backend di bawah atau langsung dari repositori GitHub).',
-      'Di panel kiri editor Apps Script, klik ikon "+" pada Services > pilih "Drive API" > klik Add (diperlukan untuk ekstraksi otomatis file Word, Excel, dan PowerPoint).',
-      'Pilih fungsi setupSpreadsheet pada toolbar atas lalu klik Run (izinkan akses Google Sheets & Google Drive saat diminta). Otomatis 5 tab (Documents, DocumentsIndex, ChatLogs, RateLimit, Settings) akan terbentuk.',
+      'Hapus isi default editor, lalu tempel seluruh isi file code.gs (bisa disalin dari bagian Kode & Deploy atau langsung dari repositori GitHub).',
+      'Di panel kiri editor Apps Script, klik ikon "+" pada Services > pilih "Drive API" > klik Add (diperlukan untuk ekstraksi otomatis berkas PDF, Word, Excel, dan PowerPoint).',
+      'Pilih fungsi setupSpreadsheet pada toolbar atas lalu klik Run (izinkan akses Google Sheets & Google Drive saat diminta). Otomatis 6 tab (Documents, DocumentsIndex, ChatLogs, RateLimit, Settings, QuotaUsage) akan terbentuk.',
     ],
   },
   {
@@ -182,18 +182,18 @@ export const DEPLOY_STEPS: DeployStep[] = [
     step: 4,
     title: 'Deploy Google Apps Script sebagai Web App',
     details: [
-      'Klik tombol Deploy > New deployment > pilih tipe Web app.',
-      'Setel "Execute as" menjadi Me (akun pemilik Spreadsheet/Drive) dan "Who has access" menjadi Anyone (agar Webhook MiPOS dan Web Admin duwd.web.id dapat mengaksesnya).',
+      'Klik tombol Deploy > New deployment (atau Manage deployments > Edit > New version untuk pembaruan) > pilih tipe Web app.',
+      'Setel "Execute as" menjadi Me (akun pemilik Spreadsheet/Drive) dan "Who has access" menjadi Anyone (agar Webhook MiPOS dan Portal Admin bot.duwd.web.id dapat mengaksesnya).',
       'Klik Deploy, lalu salin URL Web App yang berakhiran /exec.',
     ],
   },
   {
     step: 5,
-    title: 'Push Frontend ke GitHub & Aktifkan GitHub Pages (duwd.web.id)',
+    title: 'Push Portal ke GitHub & Aktifkan GitHub Pages (bot.duwd.web.id)',
     details: [
-      'Push proyek ini dari Google AI Studio ke repositori GitHub (file code.gs dan public/CNAME berisi duwd.web.id sudah ikut tersedia di repositori).',
-      'Di GitHub repository > Settings > Pages, pilih sumber GitHub Actions atau branch hasil build (npm run build -> folder dist) dan pastikan Custom Domain mengarah ke duwd.web.id dengan HTTPS aktif.',
-      'Buka duwd.web.id, masuk ke tab Pengaturan & Deploy, tempel URL Web App (/exec) dan ADMIN_TOKEN, klik Hubungkan, lalu simpan Tautan/ID Folder Google Drive target.',
+      'Push proyek ini dari Google AI Studio ke repositori GitHub (file code.gs dan public/CNAME sudah tersedia di repositori).',
+      'Di GitHub repository > Settings > Pages, pastikan sumber GitHub Actions aktif dan Custom Domain mengarah ke bot.duwd.web.id dengan HTTPS aktif.',
+      'Buka bot.duwd.web.id, masuk ke tab Pengaturan, tempel URL Web App (/exec) dan ADMIN_TOKEN, klik Hubungkan, lalu simpan Tautan/ID Folder Google Drive target & daftar nomor Super Admin / Pengurus DUWD.',
     ],
   },
   {
@@ -202,7 +202,7 @@ export const DEPLOY_STEPS: DeployStep[] = [
     details: [
       'Masuk ke dashboard MiPOS (wa.mipos.id / ReChat) > menu Pengaturan Perangkat / Webhook.',
       'Masukkan Webhook URL dengan format: <URL_WEB_APP_EXEC>?secret=<WEBHOOK_SECRET_ANDA> (metode POST JSON).',
-      'Uji dari HP Anda di japri atau grup WhatsApp dengan mengirim pesan: "duwd-tanya [pertanyaan terkait dokumen yang sudah diunggah]". Bot akan langsung merespons meski laptop dalam keadaan mati.',
+      'Uji dari HP Anda di japri atau grup WhatsApp dengan mengirim pesan: "duwd-tanya [pertanyaan terkait dokumen resmi]". Bot akan langsung merespons meski laptop dalam keadaan mati.',
     ],
   },
 ];

@@ -145,28 +145,28 @@ var DEFAULT_SETTINGS = [
   },
   {
     key: 'rate_limit_message',
-    value: 'Mohon maaf, permintaan Anda terlalu cepat atau melebihi batas sementara. Silakan tunggu beberapa menit sebelum bertanya kembali menggunakan duwd-tanya.',
+    value: 'Mohon maaf, permintaan Anda terlalu cepat atau melebihi batas sementara. Silakan tunggu beberapa menit sebelum bertanya kembali.',
     description: 'Pesan balasan WhatsApp saat batas frekuensi tercapai.',
   },
   {
     key: 'not_found_message',
-    value: 'Mohon maaf, informasi yang Anda tanyakan tidak ditemukan dalam dokumen sumber resmi DUWD yang aktif saat ini.',
+    value: 'Mohon maaf, informasi yang Anda tanyakan belum tersedia pada arsip resmi DUWD saat ini.',
     description: 'Pesan standar jika jawaban tidak terdapat pada dokumen sumber.',
   },
   {
     key: 'max_context_chunks',
     value: '18',
-    description: 'Jumlah maksimal potongan dokumen relevan yang dikirim ke AI (lintas dokumen).',
+    description: 'Jumlah maksimal bagian dokumen relevan untuk Super Admin (lintas dokumen).',
   },
   {
     key: 'bot_active',
     value: 'true',
-    description: 'Status aktif bot WhatsApp (true/false).',
+    description: 'Status aktif layanan WhatsApp (true/false).',
   },
   {
     key: 'mipos_send_endpoint',
     value: 'https://wa.mipos.id/api/send-message',
-    description: 'URL endpoint pengiriman pesan keluar MiPOS / ReChat.',
+    description: 'URL pengiriman pesan keluar MiPOS / ReChat.',
   },
   {
     key: 'mipos_device_id',
@@ -186,27 +186,27 @@ var DEFAULT_SETTINGS = [
   {
     key: 'admin_group_name',
     value: '',
-    description: 'Nama Grup WhatsApp Admin untuk menerima laporan & update sisa kuota bot.',
+    description: 'Nama Grup WhatsApp Admin untuk menerima laporan & peringatan kuota.',
   },
   {
     key: 'admin_group_id',
     value: '',
-    description: 'ID Grup WhatsApp Admin (format 120363xxxx@g.us) tujuan notifikasi update kuota.',
+    description: 'ID Grup WhatsApp Admin (format 120363xxxx@g.us) tujuan notifikasi kuota.',
   },
   {
     key: 'quota_daily_limit_requests',
     value: '250',
-    description: 'Target batas pemantauan kuota request Gemini harian (RPD).',
+    description: 'Target batas pemantauan kuota request harian (RPD).',
   },
   {
     key: 'quota_daily_limit_tokens',
     value: '250000',
-    description: 'Target batas pemantauan kuota token Gemini harian.',
+    description: 'Target batas pemantauan kuota token harian.',
   },
   {
     key: 'quota_notify_enabled',
     value: 'true',
-    description: 'Aktifkan pengiriman notifikasi update sisa kuota ke Grup WA Admin (true/false).',
+    description: 'Aktifkan notifikasi update sisa kuota ke Grup WA Admin (true/false).',
   },
   {
     key: 'quota_notify_mode',
@@ -214,11 +214,111 @@ var DEFAULT_SETTINGS = [
     description: 'Frekuensi notifikasi kuota ke Grup Admin: every_interaction, every_5_requests, atau threshold_only.',
   },
   {
+    key: 'quota_low_threshold_pct',
+    value: '80',
+    description: 'Ambang persentase pemakaian kuota (%) untuk mengirim peringatan singkat tebal ke Grup Admin.',
+  },
+  {
+    key: 'quota_check_keywords',
+    value: 'cek kuota, status kuota, sisa kuota',
+    description: 'Kata kunci khusus di Grup WA Admin untuk meminta laporan kuota saat ini secara otomatis.',
+  },
+  {
+    key: 'quota_exhausted_message',
+    value: 'Mohon maaf, layanan DUWD - WA BOT sedang beristirahat sementara karena batas harian telah tercapai. Silakan coba kembali mulai {reset_wita}.',
+    description: 'Pesan balasan sopan saat kuota harian habis ({reset_wita} otomatis diganti hari & jam WITA).',
+  },
+  {
+    key: 'super_admin_numbers',
+    value: '',
+    description: 'Daftar nomor WA Super Admin (akses penuh tanpa batasan, pisahkan koma/baris baru, format 628...).',
+  },
+  {
+    key: 'admin_numbers',
+    value: '',
+    description: 'Daftar nomor WA Admin / Pengurus DUWD manual (akses menengah, pisahkan koma/baris baru).',
+  },
+  {
+    key: 'admin_directory_sheet_url',
+    value: '',
+    description: 'Opsional: Tautan/ID Google Sheet daftar Pengurus DUWD untuk mendeteksi nomor WA Admin otomatis.',
+  },
+  {
+    key: 'admin_max_words',
+    value: '180',
+    description: 'Batas panduan jumlah kata jawaban untuk Admin / Pengurus DUWD.',
+  },
+  {
+    key: 'admin_max_requests',
+    value: '15',
+    description: 'Batas maksimal permintaan per jendela waktu untuk Admin / Pengurus DUWD.',
+  },
+  {
+    key: 'admin_window_minutes',
+    value: '5',
+    description: 'Durasi jendela waktu pembatas (menit) untuk Admin / Pengurus DUWD.',
+  },
+  {
+    key: 'admin_cooldown_seconds',
+    value: '5',
+    description: 'Jeda minimal antar pertanyaan (detik) untuk Admin / Pengurus DUWD.',
+  },
+  {
+    key: 'admin_max_chunks',
+    value: '14',
+    description: 'Jumlah maksimal bagian dokumen konteks untuk Admin / Pengurus DUWD.',
+  },
+  {
+    key: 'public_max_words',
+    value: '80',
+    description: 'Batas panduan jumlah kata jawaban untuk penanya Publik/Umum agar kuota hemat.',
+  },
+  {
+    key: 'public_max_requests',
+    value: '3',
+    description: 'Batas maksimal permintaan per jendela waktu untuk penanya Publik/Umum.',
+  },
+  {
+    key: 'public_window_minutes',
+    value: '10',
+    description: 'Durasi jendela waktu pembatas (menit) untuk penanya Publik/Umum.',
+  },
+  {
+    key: 'public_cooldown_seconds',
+    value: '20',
+    description: 'Jeda minimal antar pertanyaan (detik) untuk penanya Publik/Umum.',
+  },
+  {
+    key: 'public_max_chunks',
+    value: '8',
+    description: 'Jumlah maksimal bagian dokumen konteks untuk penanya Publik/Umum.',
+  },
+  {
     key: 'last_webhook_info',
     value: '',
-    description: 'Catatan diagnostik otomatis webhook MiPOS terakhir yang diterima server GAS (tanpa data rahasia).',
+    description: 'Catatan diagnostik otomatis webhook MiPOS terakhir (tanpa data rahasia).',
   },
 ];
+
+// Penanda re-entrancy LockService dalam 1 eksekusi agar antrean FIFO global tidak deadlock
+var SCRIPT_LOCK_HELD_ = false;
+
+function withScriptLock_(timeoutMs, fn) {
+  if (SCRIPT_LOCK_HELD_) {
+    return fn();
+  }
+  var lock = LockService.getScriptLock();
+  lock.waitLock(timeoutMs || 25000);
+  SCRIPT_LOCK_HELD_ = true;
+  try {
+    return fn();
+  } finally {
+    SCRIPT_LOCK_HELD_ = false;
+    try {
+      lock.releaseLock();
+    } catch (e) {}
+  }
+}
 
 var INDONESIAN_STOPWORDS = {
   yang: 1, dan: 1, di: 1, ke: 1, dari: 1, untuk: 1, pada: 1, dengan: 1,
@@ -456,15 +556,15 @@ function doGet(e) {
   if (params.action === 'health') {
     return jsonResponse_({
       ok: true,
-      service: 'DUWD Tanya Bot Backend',
+      service: 'DUWD - WA BOT Backend',
       timeWita: formatWita_(new Date()),
     });
   }
   return jsonResponse_({
     ok: true,
-    service: 'DUWD Tanya Bot Webhook & Admin API',
+    service: 'DUWD - WA BOT Webhook & Admin API',
     timeWita: formatWita_(new Date()),
-    note: 'Gunakan POST JSON untuk Webhook MiPOS atau Portal Web Admin duwd.web.id.',
+    note: 'Gunakan POST JSON untuk Webhook MiPOS atau Portal Web Admin bot.duwd.web.id.',
   });
 }
 
@@ -566,11 +666,407 @@ function constantTimeEqual_(a, b) {
  * ============================================================================
  */
 
-function handleMiposWebhook_(payload, queryParams, startMs) {
-  var ss = getSpreadsheet_();
-  ensureAllSheets_(ss);
-  var settings = getSettingsMap_(ss);
+function getFastRoutingConfig_() {
+  try {
+    var cache = CacheService.getScriptCache();
+    var cached = cache.get('duwd_fast_routing_v1');
+    if (cached) {
+      return JSON.parse(cached);
+    }
+  } catch (e) {}
 
+  var ss = getSpreadsheet_();
+  var settings = getSettingsMap_(ss);
+  var cfg = {
+    trigger: (settings.trigger_keyword || 'duwd-tanya').trim(),
+    adminGroupId: (settings.admin_group_id || '').trim(),
+    quotaKeywords: (settings.quota_check_keywords || 'cek kuota, status kuota, sisa kuota').trim(),
+    botActive: String(settings.bot_active || 'true').toLowerCase() === 'true',
+  };
+  try {
+    CacheService.getScriptCache().put('duwd_fast_routing_v1', JSON.stringify(cfg), 300);
+  } catch (e2) {}
+  return cfg;
+}
+
+function isAdminGroupQuotaCommand_(msg, adminGroupId, quotaKeywordsRaw) {
+  if (!msg.isGroup || !adminGroupId || !msg.groupId) return false;
+  if (String(msg.groupId).trim() !== String(adminGroupId).trim()) return false;
+  var textLower = String(msg.text || '').toLowerCase().trim();
+  if (!textLower) return false;
+  var list = String(quotaKeywordsRaw || 'cek kuota, status kuota, sisa kuota')
+    .split(/[\n,;]+/)
+    .map(function (k) {
+      return k.trim().toLowerCase();
+    })
+    .filter(Boolean);
+  for (var i = 0; i < list.length; i++) {
+    if (textLower.indexOf(list[i]) !== -1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function handleMiposWebhook_(payload, queryParams, startMs) {
+  // 1. Validasi secret cepat (tanpa menyentuh Sheet)
+  var msg = normalizeMiposMessage_(payload);
+
+  if (!verifyWebhookSecret_(payload, queryParams)) {
+    try {
+      var ssReject = getSpreadsheet_();
+      recordLastWebhookInfo_(ssReject, {
+        timestamp_wita: formatWita_(new Date()),
+        status: 'REJECTED_SECRET',
+        reason: 'Parameter ?secret=... tidak cocok dengan WEBHOOK_SECRET.',
+        chat_type: msg.isGroup ? 'group' : 'private',
+        sender_id: msg.senderId,
+        sender_name: msg.senderName,
+        group_id: msg.groupId,
+        group_name: msg.groupName,
+        from_me: msg.fromMe,
+        text_preview: msg.text.slice(0, 120),
+        payload_keys: buildPayloadKeysSummary_(payload),
+      });
+    } catch (e) {}
+    return jsonResponse_({ ok: false, error: 'Webhook secret tidak valid.' });
+  }
+
+  // 2. Abaikan event non-pesan-masuk secara instan
+  var eventName = String(payload.event || payload.eventName || '').toLowerCase().trim();
+  if (
+    eventName &&
+    /(?:ack|receipt|status|presence|connection|typing|sent|outbound|messages\.update|message\.update)/i.test(
+      eventName
+    )
+  ) {
+    return jsonResponse_({ ok: true, ignored: true, reason: 'event non-pesan-masuk' });
+  }
+
+  // 3. Abaikan pesan dari bot sendiri, teks kosong, atau pesan balasan sistem secara instan
+  if (
+    msg.fromMe ||
+    !msg.text ||
+    msg.text.indexOf('*Update Kuota DUWD') !== -1 ||
+    msg.text.indexOf('*PERINGATAN KUOTA DUWD') !== -1 ||
+    msg.text.indexOf('*Sumber Referensi:*') !== -1
+  ) {
+    return jsonResponse_({ ok: true, ignored: true, reason: 'fromMe atau pesan sistem' });
+  }
+
+  // 4. FILTER CEPAT TANPA BACA SHEET: Abaikan pesan yang TIDAK memuat kata kunci pemicu
+  //    maupun perintah "cek kuota" dari Grup Admin agar trafik ramai tidak mengganggu antrean!
+  var routing = getFastRoutingConfig_();
+  var isQuotaCmd = isAdminGroupQuotaCommand_(msg, routing.adminGroupId, routing.quotaKeywords);
+  var extracted = extractTriggeredQuestion_(msg.text, routing.trigger);
+
+  if (!isQuotaCmd && !extracted.matched) {
+    // Hanya catat diagnostik bila ID Grup Admin belum diatur dan pesan datang dari grup @g.us (untuk bantu deteksi ID grup)
+    if (!routing.adminGroupId && msg.isGroup && msg.groupId.indexOf('@g.us') !== -1) {
+      try {
+        var ssCap = getSpreadsheet_();
+        recordLastWebhookInfo_(ssCap, {
+          timestamp_wita: formatWita_(new Date()),
+          status: 'GROUP_DETECTED',
+          reason: 'ID Grup terdeteksi (pesan tanpa kata pemicu diabaikan).',
+          chat_type: 'group',
+          sender_id: msg.senderId,
+          sender_name: msg.senderName,
+          group_id: msg.groupId,
+          group_name: msg.groupName,
+          from_me: false,
+          text_preview: msg.text.slice(0, 80),
+          payload_keys: buildPayloadKeysSummary_(payload),
+        });
+      } catch (eCap) {}
+    }
+    return jsonResponse_({ ok: true, ignored: true, reason: 'tanpa kata kunci' });
+  }
+
+  var targetDestination = msg.isGroup ? msg.groupId : msg.senderId;
+
+  // 5. ANTI-DOUBEL & ANTI-RETRY ATOMIK: Klaim pesan SEBELUM masuk antrean FIFO
+  var dedupCheck = claimWebhookMessageOnce_(msg, targetDestination);
+  if (!dedupCheck.allowed) {
+    return jsonResponse_({
+      ok: true,
+      ignored: true,
+      duplicate: true,
+      reason: dedupCheck.reason,
+    });
+  }
+
+  // 6. ANTREAN GLOBAL FIFO BERURUTAN: Walau beda orang & beda grup, tetap diproses satu per satu secara tertib
+  return withScriptLock_(28000, function () {
+    var ss = getSpreadsheet_();
+    ensureAllSheets_(ss);
+    var settings = getSettingsMap_(ss);
+    var payloadKeys = buildPayloadKeysSummary_(payload);
+
+    // 6A. Perintah khusus di Grup WA Admin: "cek kuota" (tanpa preview link)
+    if (isQuotaCmd) {
+      var cmdRes = sendQuotaUpdateToAdminGroup_(
+        ss,
+        settings,
+        'Permintaan Cek Kuota (' + (msg.senderName || msg.senderId) + ')'
+      );
+      recordLastWebhookInfo_(ss, {
+        timestamp_wita: formatWita_(new Date()),
+        status: cmdRes.ok ? 'QUOTA_REPLIED' : 'SEND_ERROR',
+        reason: cmdRes.ok ? 'Laporan kuota dikirim ke Grup Admin.' : cmdRes.error,
+        chat_type: 'group',
+        sender_id: msg.senderId,
+        sender_name: msg.senderName,
+        group_id: msg.groupId,
+        group_name: msg.groupName,
+        from_me: false,
+        text_preview: msg.text.slice(0, 120),
+        payload_keys: payloadKeys,
+        send_ok: cmdRes.ok,
+        send_error: cmdRes.error,
+      });
+      return jsonResponse_({ ok: cmdRes.ok, replied: 'quota_command', error: cmdRes.error });
+    }
+
+    var trigger = (settings.trigger_keyword || 'duwd-tanya').trim();
+
+    // Cek apakah layanan sedang aktif
+    if (String(settings.bot_active || 'true').toLowerCase() !== 'true') {
+      recordLastWebhookInfo_(ss, {
+        timestamp_wita: formatWita_(new Date()),
+        status: 'IGNORED_BOT_OFF',
+        reason: 'Status layanan sedang Nonaktif di Pengaturan.',
+        chat_type: msg.isGroup ? 'group' : 'private',
+        sender_id: msg.senderId,
+        sender_name: msg.senderName,
+        group_id: msg.groupId,
+        group_name: msg.groupName,
+        from_me: msg.fromMe,
+        text_preview: msg.text.slice(0, 120),
+        payload_keys: payloadKeys,
+      });
+      return jsonResponse_({ ok: true, ignored: true, reason: 'bot sedang nonaktif' });
+    }
+
+    // Jika pengguna hanya mengetik kata pemicu tanpa pertanyaan
+    if (!extracted.question) {
+      var helpReply =
+        'Halo, untuk bertanya seputar informasi resmi DUWD, sertakan kata *' +
+        trigger +
+        '* beserta pertanyaan Anda.\n\nContoh:\n• ' +
+        trigger +
+        ' Apa program prioritas DUWD 2027?';
+      var helpSend = sendMiposMessage_(settings, targetDestination, helpReply, msg.isGroup);
+      if (helpSend.ok && !helpSend.skippedDuplicate) {
+        recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
+      }
+      recordLastWebhookInfo_(ss, {
+        timestamp_wita: formatWita_(new Date()),
+        status: helpSend.ok ? 'REPLIED_HELP' : 'SEND_ERROR',
+        reason: helpSend.ok ? 'Mengirim panduan singkat.' : helpSend.error,
+        chat_type: msg.isGroup ? 'group' : 'private',
+        sender_id: msg.senderId,
+        sender_name: msg.senderName,
+        group_id: msg.groupId,
+        group_name: msg.groupName,
+        from_me: msg.fromMe,
+        text_preview: msg.text.slice(0, 120),
+        payload_keys: payloadKeys,
+        send_ok: helpSend.ok,
+        send_error: helpSend.error,
+      });
+      return jsonResponse_({ ok: helpSend.ok, replied: 'help', error: helpSend.error });
+    }
+
+    // 6B. VALIDASI PERAN PENANYA (3 Tingkat: Super Admin / Admin Pengurus DUWD / Publik)
+    var policy = resolveSenderAccessPolicy_(ss, msg.senderId, settings);
+    var actorKey =
+      policy.role.toLowerCase() +
+      ':' +
+      (normalizeWaNumber_(msg.senderId) || msg.senderId || msg.groupId);
+
+    // Super Admin bebas batasan rate limiter; Admin & Publik mengikuti aturan perannya
+    if (!policy.bypassRateLimit) {
+      var rateCheck = checkAndRecordRateLimit_(
+        ss,
+        actorKey,
+        msg.isGroup ? 'group' : 'private',
+        settings,
+        policy
+      );
+      if (!rateCheck.allowed) {
+        var waitMsg =
+          settings.rate_limit_message ||
+          'Mohon maaf, permintaan Anda terlalu cepat. Silakan tunggu beberapa menit sebelum bertanya kembali.';
+        var rlSend = sendMiposMessage_(settings, targetDestination, waitMsg, msg.isGroup);
+        if (rlSend.ok && !rlSend.skippedDuplicate) {
+          recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
+        }
+        logChatInteraction_(ss, {
+          chat_type: msg.isGroup ? 'group' : 'private',
+          sender_id: msg.senderId,
+          sender_name: (msg.senderName || msg.senderId) + ' [' + policy.label + ']',
+          group_id: msg.groupId,
+          group_name: msg.groupName,
+          question: extracted.question,
+          answer: waitMsg,
+          citations: '',
+          status: 'RATE_LIMITED',
+          response_ms: Date.now() - startMs,
+          error_detail: rlSend.ok ? rateCheck.reason : rlSend.error,
+        });
+        recordLastWebhookInfo_(ss, {
+          timestamp_wita: formatWita_(new Date()),
+          status: 'RATE_LIMITED',
+          reason: '[' + policy.label + '] ' + (rlSend.ok ? rateCheck.reason : rlSend.error),
+          chat_type: msg.isGroup ? 'group' : 'private',
+          sender_id: msg.senderId,
+          sender_name: msg.senderName,
+          group_id: msg.groupId,
+          group_name: msg.groupName,
+          from_me: msg.fromMe,
+          text_preview: msg.text.slice(0, 120),
+          payload_keys: payloadKeys,
+          send_ok: rlSend.ok,
+          send_error: rlSend.error,
+        });
+        return jsonResponse_({ ok: true, status: 'RATE_LIMITED', reason: rateCheck.reason });
+      }
+    }
+
+    // 6C. Jawab pertanyaan berbasis sumber + tangani kondisi kuota habis dengan pesan istirahat sopan
+    var aiResult;
+    try {
+      aiResult = answerFromKnowledgeBase_(ss, extracted.question, settings, policy);
+    } catch (aiErr) {
+      var errText = String(aiErr && aiErr.message ? aiErr.message : aiErr);
+      var isQuotaErr =
+        errText.indexOf('429') !== -1 ||
+        errText.toLowerCase().indexOf('kuota') !== -1 ||
+        errText.toLowerCase().indexOf('quota') !== -1 ||
+        errText.toLowerCase().indexOf('rate') !== -1;
+
+      if (isQuotaErr) {
+        var resetWita = getNextGeminiResetWita_();
+        var restTemplate =
+          String(settings.quota_exhausted_message || '').trim() ||
+          'Mohon maaf, layanan DUWD - WA BOT sedang beristirahat sementara karena batas harian telah tercapai. Silakan coba kembali mulai {reset_wita}.';
+        var restMsg = restTemplate.replace(/\{reset_wita\}/gi, resetWita);
+
+        var restSend = sendMiposMessage_(settings, targetDestination, restMsg, msg.isGroup);
+        if (restSend.ok && !restSend.skippedDuplicate) {
+          recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
+        }
+
+        logChatInteraction_(ss, {
+          chat_type: msg.isGroup ? 'group' : 'private',
+          sender_id: msg.senderId,
+          sender_name: (msg.senderName || msg.senderId) + ' [' + policy.label + ']',
+          group_id: msg.groupId,
+          group_name: msg.groupName,
+          question: extracted.question,
+          answer: restMsg,
+          citations: '',
+          status: 'QUOTA_EXHAUSTED',
+          response_ms: Date.now() - startMs,
+          error_detail: errText.slice(0, 400),
+        });
+
+        recordLastWebhookInfo_(ss, {
+          timestamp_wita: formatWita_(new Date()),
+          status: 'QUOTA_EXHAUSTED',
+          reason: 'Kuota harian habis. Pesan istirahat (reset ' + resetWita + ') dikirim ke penanya.',
+          chat_type: msg.isGroup ? 'group' : 'private',
+          sender_id: msg.senderId,
+          sender_name: msg.senderName,
+          group_id: msg.groupId,
+          group_name: msg.groupName,
+          from_me: msg.fromMe,
+          text_preview: msg.text.slice(0, 120),
+          payload_keys: payloadKeys,
+          send_ok: restSend.ok,
+          send_error: restSend.error,
+        });
+
+        try {
+          sendLowQuotaShortAlert_(
+            ss,
+            settings,
+            '*PERINGATAN KUOTA DUWD - WA BOT*\n*Kuota layanan hari ini telah habis. Layanan sedang beristirahat hingga sekitar ' +
+              resetWita +
+              '.*',
+            'exhausted'
+          );
+        } catch (alertErr) {}
+
+        return jsonResponse_({ ok: true, status: 'QUOTA_EXHAUSTED', resetWita: resetWita });
+      }
+
+      throw aiErr;
+    }
+
+    // 6D. Kirim balasan ke WhatsApp via MiPOS (dengan preview_url: false)
+    var sendResult = sendMiposMessage_(settings, targetDestination, aiResult.answer, msg.isGroup);
+    if (sendResult.ok && !sendResult.skippedDuplicate) {
+      recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
+    }
+
+    // Catat log ke tab ChatLogs (WITA)
+    logChatInteraction_(ss, {
+      chat_type: msg.isGroup ? 'group' : 'private',
+      sender_id: msg.senderId,
+      sender_name: (msg.senderName || msg.senderId) + ' [' + policy.label + ']',
+      group_id: msg.groupId,
+      group_name: msg.groupName,
+      question: extracted.question,
+      answer: aiResult.answer,
+      citations: aiResult.citations.join('; '),
+      status: sendResult.ok ? aiResult.status : 'ERROR',
+      response_ms: Date.now() - startMs,
+      error_detail: sendResult.ok ? '' : sendResult.error,
+    });
+
+    recordLastWebhookInfo_(ss, {
+      timestamp_wita: formatWita_(new Date()),
+      status: sendResult.ok ? aiResult.status : 'SEND_ERROR',
+      reason: sendResult.ok
+        ? 'Balasan terkirim [' + policy.label + '].'
+        : sendResult.error,
+      chat_type: msg.isGroup ? 'group' : 'private',
+      sender_id: msg.senderId,
+      sender_name: msg.senderName,
+      group_id: msg.groupId,
+      group_name: msg.groupName,
+      from_me: msg.fromMe,
+      text_preview: msg.text.slice(0, 120),
+      payload_keys: payloadKeys,
+      send_ok: sendResult.ok,
+      send_error: sendResult.error,
+    });
+
+    // 6E. Notifikasi update kuota & peringatan kuota menipis ke Grup WA Admin
+    try {
+      var contextOrigin =
+        (msg.isGroup ? 'Grup: ' + (msg.groupName || msg.groupId) : 'Japri') +
+        ' — ' +
+        (msg.senderName || msg.senderId) +
+        ' (' +
+        policy.label +
+        ')';
+      maybeNotifyAdminGroupQuota_(ss, settings, contextOrigin);
+    } catch (notifyErr) {}
+
+    return jsonResponse_({
+      ok: sendResult.ok,
+      status: sendResult.ok ? aiResult.status : 'ERROR',
+      role: policy.role,
+      citations: aiResult.citations,
+      error: sendResult.ok ? '' : sendResult.error,
+    });
+  });
+}
+
+function buildPayloadKeysSummary_(payload) {
   var payloadKeys = '';
   if (payload && typeof payload === 'object') {
     var topKeys = Object.keys(payload).filter(function (k) {
@@ -586,241 +1082,7 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       }
     }
   }
-
-  var msg = normalizeMiposMessage_(payload);
-
-  if (!verifyWebhookSecret_(payload, queryParams)) {
-    recordLastWebhookInfo_(ss, {
-      timestamp_wita: formatWita_(new Date()),
-      status: 'REJECTED_SECRET',
-      reason: 'Parameter ?secret=... tidak cocok dengan WEBHOOK_SECRET di Script Properties.',
-      chat_type: msg.isGroup ? 'group' : 'private',
-      sender_id: msg.senderId,
-      sender_name: msg.senderName,
-      group_id: msg.groupId,
-      group_name: msg.groupName,
-      from_me: msg.fromMe,
-      text_preview: msg.text.slice(0, 120),
-      payload_keys: payloadKeys,
-    });
-    return jsonResponse_({ ok: false, error: 'Webhook secret tidak valid.' });
-  }
-
-  var eventName = String(payload.event || payload.eventName || '').toLowerCase().trim();
-  if (
-    eventName &&
-    /(?:ack|receipt|status|presence|connection|typing|sent|outbound|messages\.update|message\.update)/i.test(
-      eventName
-    )
-  ) {
-    return jsonResponse_({ ok: true, ignored: true, reason: 'event non-pesan-masuk: ' + eventName });
-  }
-
-  // Cegah infinite loop: abaikan pesan dari bot sendiri atau pesan laporan sistem
-  if (
-    msg.fromMe ||
-    !msg.text ||
-    msg.text.indexOf('*Update Kuota DUWD Tanya Bot*') !== -1 ||
-    msg.text.indexOf('*Sumber Referensi:*') !== -1
-  ) {
-    recordLastWebhookInfo_(ss, {
-      timestamp_wita: formatWita_(new Date()),
-      status: 'IGNORED',
-      reason: msg.fromMe
-        ? 'Diabaikan karena pesan berasal dari nomor bot sendiri (fromMe=true).'
-        : 'Diabaikan karena teks pesan kosong atau pesan balasan sistem.',
-      chat_type: msg.isGroup ? 'group' : 'private',
-      sender_id: msg.senderId,
-      sender_name: msg.senderName,
-      group_id: msg.groupId,
-      group_name: msg.groupName,
-      from_me: msg.fromMe,
-      text_preview: msg.text.slice(0, 120),
-      payload_keys: payloadKeys,
-    });
-    return jsonResponse_({ ok: true, ignored: true, reason: 'fromMe atau pesan kosong' });
-  }
-
-  // Cek kata kode pemicu (default: duwd-tanya, case-insensitive, boleh di awal/tengah/akhir pesan)
-  var trigger = (settings.trigger_keyword || 'duwd-tanya').trim();
-  var extracted = extractTriggeredQuestion_(msg.text, trigger);
-  if (!extracted.matched) {
-    recordLastWebhookInfo_(ss, {
-      timestamp_wita: formatWita_(new Date()),
-      status: 'IGNORED_NO_TRIGGER',
-      reason: 'Pesan tidak mengandung kata kode "' + trigger + '".',
-      chat_type: msg.isGroup ? 'group' : 'private',
-      sender_id: msg.senderId,
-      sender_name: msg.senderName,
-      group_id: msg.groupId,
-      group_name: msg.groupName,
-      from_me: msg.fromMe,
-      text_preview: msg.text.slice(0, 120),
-      payload_keys: payloadKeys,
-    });
-    return jsonResponse_({ ok: true, ignored: true, reason: 'tidak memuat pemicu ' + trigger });
-  }
-
-  // Cek apakah bot aktif
-  if (String(settings.bot_active || 'true').toLowerCase() !== 'true') {
-    recordLastWebhookInfo_(ss, {
-      timestamp_wita: formatWita_(new Date()),
-      status: 'IGNORED_BOT_OFF',
-      reason: 'Status bot sedang Nonaktif di menu Pengaturan.',
-      chat_type: msg.isGroup ? 'group' : 'private',
-      sender_id: msg.senderId,
-      sender_name: msg.senderName,
-      group_id: msg.groupId,
-      group_name: msg.groupName,
-      from_me: msg.fromMe,
-      text_preview: msg.text.slice(0, 120),
-      payload_keys: payloadKeys,
-    });
-    return jsonResponse_({ ok: true, ignored: true, reason: 'bot sedang nonaktif' });
-  }
-
-  var targetDestination = msg.isGroup ? msg.groupId : msg.senderId;
-
-  // ANTI-DOUBEL & ANTI-SPAM RETRY: Klaim pesan secara atomik SEBELUM memanggil AI / mengirim WA
-  var dedupCheck = claimWebhookMessageOnce_(msg, targetDestination);
-  if (!dedupCheck.allowed) {
-    return jsonResponse_({
-      ok: true,
-      ignored: true,
-      duplicate: true,
-      reason: dedupCheck.reason,
-    });
-  }
-
-  // Jika pengguna hanya mengetik "duwd-tanya" tanpa pertanyaan
-  if (!extracted.question) {
-    var helpReply =
-      'Halo! Untuk bertanya berdasarkan dokumen resmi DUWD, cukup sertakan kata *' +
-      trigger +
-      '* (huruf besar/kecil bebas, boleh di awal, tengah, atau akhir pesan).\n\n' +
-      'Contoh:\n' +
-      '• ' + trigger + ' Apa isi Pasal 12 tentang pembinaan wilayah?\n' +
-      '• Tolong jelaskan program prioritas 2027 ' + trigger;
-    var helpSend = sendMiposMessage_(settings, targetDestination, helpReply, msg.isGroup);
-    if (helpSend.ok) {
-      recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
-    }
-    recordLastWebhookInfo_(ss, {
-      timestamp_wita: formatWita_(new Date()),
-      status: helpSend.ok ? 'REPLIED_HELP' : 'SEND_ERROR',
-      reason: helpSend.ok ? 'Mengirim panduan penggunaan.' : helpSend.error,
-      chat_type: msg.isGroup ? 'group' : 'private',
-      sender_id: msg.senderId,
-      sender_name: msg.senderName,
-      group_id: msg.groupId,
-      group_name: msg.groupName,
-      from_me: msg.fromMe,
-      text_preview: msg.text.slice(0, 120),
-      payload_keys: payloadKeys,
-      send_ok: helpSend.ok,
-      send_error: helpSend.error,
-    });
-    return jsonResponse_({ ok: helpSend.ok, replied: 'help', error: helpSend.error });
-  }
-
-  // Cek Rate Limiter per pengirim atau grup
-  var actorKey = msg.isGroup ? 'group:' + msg.groupId : 'user:' + msg.senderId;
-  var rateCheck = checkAndRecordRateLimit_(ss, actorKey, msg.isGroup ? 'group' : 'private', settings);
-
-  if (!rateCheck.allowed) {
-    var waitMsg =
-      settings.rate_limit_message ||
-      'Mohon maaf, permintaan Anda terlalu cepat. Silakan tunggu beberapa menit sebelum bertanya kembali.';
-    var rlSend = sendMiposMessage_(settings, targetDestination, waitMsg, msg.isGroup);
-    if (rlSend.ok) {
-      recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
-    }
-    logChatInteraction_(ss, {
-      chat_type: msg.isGroup ? 'group' : 'private',
-      sender_id: msg.senderId,
-      sender_name: msg.senderName,
-      group_id: msg.groupId,
-      group_name: msg.groupName,
-      question: extracted.question,
-      answer: waitMsg,
-      citations: '',
-      status: 'RATE_LIMITED',
-      response_ms: Date.now() - startMs,
-      error_detail: rlSend.ok ? rateCheck.reason : rlSend.error,
-    });
-    recordLastWebhookInfo_(ss, {
-      timestamp_wita: formatWita_(new Date()),
-      status: 'RATE_LIMITED',
-      reason: rlSend.ok ? rateCheck.reason : rlSend.error,
-      chat_type: msg.isGroup ? 'group' : 'private',
-      sender_id: msg.senderId,
-      sender_name: msg.senderName,
-      group_id: msg.groupId,
-      group_name: msg.groupName,
-      from_me: msg.fromMe,
-      text_preview: msg.text.slice(0, 120),
-      payload_keys: payloadKeys,
-      send_ok: rlSend.ok,
-      send_error: rlSend.error,
-    });
-    return jsonResponse_({ ok: true, status: 'RATE_LIMITED', reason: rateCheck.reason });
-  }
-
-  // Jawab pertanyaan dengan analisis AI ketat berbasis dokumen sumber
-  var aiResult = answerFromKnowledgeBase_(ss, extracted.question, settings);
-
-  // Kirim balasan ke WhatsApp via MiPOS
-  var sendResult = sendMiposMessage_(settings, targetDestination, aiResult.answer, msg.isGroup);
-  if (sendResult.ok) {
-    recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
-  }
-
-  // Catat log ke tab ChatLogs (WITA)
-  logChatInteraction_(ss, {
-    chat_type: msg.isGroup ? 'group' : 'private',
-    sender_id: msg.senderId,
-    sender_name: msg.senderName,
-    group_id: msg.groupId,
-    group_name: msg.groupName,
-    question: extracted.question,
-    answer: aiResult.answer,
-    citations: aiResult.citations.join('; '),
-    status: sendResult.ok ? aiResult.status : 'ERROR',
-    response_ms: Date.now() - startMs,
-    error_detail: sendResult.ok ? '' : sendResult.error,
-  });
-
-  recordLastWebhookInfo_(ss, {
-    timestamp_wita: formatWita_(new Date()),
-    status: sendResult.ok ? aiResult.status : 'SEND_ERROR',
-    reason: sendResult.ok ? 'Balasan berhasil dikirim via MiPOS.' : sendResult.error,
-    chat_type: msg.isGroup ? 'group' : 'private',
-    sender_id: msg.senderId,
-    sender_name: msg.senderName,
-    group_id: msg.groupId,
-    group_name: msg.groupName,
-    from_me: msg.fromMe,
-    text_preview: msg.text.slice(0, 120),
-    payload_keys: payloadKeys,
-    send_ok: sendResult.ok,
-    send_error: sendResult.error,
-  });
-
-  // Kirim notifikasi update sisa kuota ke Grup WA Admin (bila diaktifkan)
-  try {
-    var contextOrigin =
-      (msg.isGroup ? 'Grup: ' + (msg.groupName || msg.groupId) : 'Japri') +
-      ' — ' +
-      (msg.senderName || msg.senderId);
-    maybeNotifyAdminGroupQuota_(ss, settings, contextOrigin);
-  } catch (notifyErr) {}
-
-  return jsonResponse_({
-    ok: sendResult.ok,
-    status: sendResult.ok ? aiResult.status : 'ERROR',
-    citations: aiResult.citations,
-    error: sendResult.ok ? '' : sendResult.error,
-  });
+  return payloadKeys;
 }
 
 function recordLastWebhookInfo_(ss, infoObj) {
@@ -1039,12 +1301,19 @@ function shortHash_(str) {
  * atau mengirim event ganda.
  */
 function claimWebhookMessageOnce_(msg, targetDestination) {
-  var lock = LockService.getScriptLock();
-  var gotLock = lock.tryLock(8000);
-  if (!gotLock) {
-    // Jika eksekusi lain sedang mengunci lebih lama, tetap cek cache tanpa menumpuk
-    return { allowed: false, reason: 'Permintaan serupa sedang diproses secara bersamaan.' };
+  // Gunakan DocumentLock terpisah (durasi ~15ms) agar pengecekan duplikat TIDAK
+  // terblokir oleh antrean FIFO ScriptLock yang sedang menunggu respons Gemini.
+  var dedupLock = null;
+  var gotLock = false;
+  try {
+    dedupLock = LockService.getDocumentLock();
+    if (dedupLock) {
+      gotLock = dedupLock.tryLock(5000);
+    }
+  } catch (e) {
+    dedupLock = null;
   }
+
   try {
     var cache = CacheService.getScriptCache();
 
@@ -1078,7 +1347,11 @@ function claimWebhookMessageOnce_(msg, targetDestination) {
 
     return { allowed: true, reason: '' };
   } finally {
-    lock.releaseLock();
+    if (dedupLock && gotLock) {
+      try {
+        dedupLock.releaseLock();
+      } catch (e) {}
+    }
   }
 }
 
@@ -1115,18 +1388,170 @@ function extractTriggeredQuestion_(messageText, triggerKeyword) {
 }
 
 /**
- * Pembatas Request (Rate Limiter) berbasis Google Sheets + LockService.
+ * ============================================================================
+ * 3B. VALIDASI PENANYA 3 TINGKAT (SUPER ADMIN / ADMIN PENGURUS DUWD / PUBLIK)
+ * ============================================================================
  */
-function checkAndRecordRateLimit_(ss, actorKey, chatType, settings) {
-  var lock = LockService.getScriptLock();
-  lock.waitLock(10000);
+
+function normalizeWaNumber_(raw) {
+  var digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.indexOf('0062') === 0) {
+    digits = '62' + digits.slice(4);
+  } else if (digits.charAt(0) === '0') {
+    digits = '62' + digits.slice(1);
+  } else if (digits.charAt(0) === '8') {
+    digits = '62' + digits;
+  }
+  return digits;
+}
+
+function parseWaNumberList_(rawText) {
+  var out = {};
+  String(rawText || '')
+    .split(/[\n,;\s]+/)
+    .forEach(function (part) {
+      var norm = normalizeWaNumber_(part);
+      if (norm.length >= 9 && norm.length <= 16) {
+        out[norm] = true;
+      }
+    });
+  return out;
+}
+
+/**
+ * Mengambil nomor WA Admin (Pengurus DUWD) dari input manual + opsional Google Sheet sumber.
+ * Hasil bacaan Google Sheet di-cache 10 menit agar cepat dan tidak membebani antrean.
+ */
+function loadAdminNumberMap_(settings) {
+  var map = parseWaNumberList_(settings.admin_numbers || '');
+  var dirSource = String(settings.admin_directory_sheet_url || '').trim();
+  if (!dirSource) return map;
+
+  var sheetId = extractDriveId_(dirSource);
+  if (!sheetId) return map;
+
+  var cacheKey = 'duwd_admin_dir_' + shortHash_(sheetId);
   try {
+    var cached = CacheService.getScriptCache().get(cacheKey);
+    if (cached) {
+      var arr = JSON.parse(cached);
+      arr.forEach(function (num) {
+        map[num] = true;
+      });
+      return map;
+    }
+  } catch (e) {}
+
+  try {
+    var dirSs = SpreadsheetApp.openById(sheetId);
+    var extracted = {};
+    dirSs.getSheets().forEach(function (sh) {
+      var values = sh.getDataRange().getValues();
+      if (!values || values.length === 0) return;
+      for (var r = 0; r < values.length; r++) {
+        for (var c = 0; c < values[r].length; c++) {
+          var cell = String(values[r][c] || '').trim();
+          if (!cell) continue;
+          // Deteksi pola nomor telepon/WA Indonesia (08..., +628..., 628...)
+          var matches = cell.match(/(?:\+?62|0)8[0-9\-\s]{7,14}/g);
+          if (matches) {
+            matches.forEach(function (m) {
+              var n = normalizeWaNumber_(m);
+              if (n.length >= 10 && n.length <= 15) {
+                extracted[n] = true;
+                map[n] = true;
+              }
+            });
+          }
+        }
+      }
+    });
+    try {
+      CacheService.getScriptCache().put(cacheKey, JSON.stringify(Object.keys(extracted)), 600);
+    } catch (cErr) {}
+  } catch (openErr) {}
+
+  return map;
+}
+
+function resolveSenderAccessPolicy_(ss, senderId, settings) {
+  var normSender = normalizeWaNumber_(senderId);
+  var superMap = parseWaNumberList_(settings.super_admin_numbers || '');
+
+  if (normSender && superMap[normSender]) {
+    return {
+      role: 'SUPER_ADMIN',
+      label: 'Super Admin',
+      bypassRateLimit: true,
+      maxWords: 0,
+      maxOutputTokens: 2048,
+      maxChunks: Math.max(4, Math.min(35, parseInt(settings.max_context_chunks || '18', 10) || 18)),
+      maxReq: 9999,
+      windowMin: 1,
+      cooldownSec: 0,
+    };
+  }
+
+  var adminMap = loadAdminNumberMap_(settings);
+  if (normSender && adminMap[normSender]) {
+    var adminWords = Math.max(40, parseInt(settings.admin_max_words || '180', 10) || 180);
+    return {
+      role: 'ADMIN',
+      label: 'Admin DUWD',
+      bypassRateLimit: false,
+      maxWords: adminWords,
+      maxOutputTokens: Math.min(1400, Math.max(260, Math.round(adminWords * 3.8))),
+      maxChunks: Math.max(4, Math.min(25, parseInt(settings.admin_max_chunks || '14', 10) || 14)),
+      maxReq: Math.max(1, parseInt(settings.admin_max_requests || '15', 10) || 15),
+      windowMin: Math.max(1, parseInt(settings.admin_window_minutes || '5', 10) || 5),
+      cooldownSec: Math.max(0, parseInt(settings.admin_cooldown_seconds || '5', 10) || 5),
+    };
+  }
+
+  var pubWords = Math.max(30, parseInt(settings.public_max_words || '80', 10) || 80);
+  return {
+    role: 'PUBLIC',
+    label: 'Publik',
+    bypassRateLimit: false,
+    maxWords: pubWords,
+    maxOutputTokens: Math.min(700, Math.max(180, Math.round(pubWords * 3.8))),
+    maxChunks: Math.max(4, Math.min(18, parseInt(settings.public_max_chunks || '8', 10) || 8)),
+    maxReq: Math.max(
+      1,
+      parseInt(settings.public_max_requests || settings.rate_limit_max_requests || '3', 10) || 3
+    ),
+    windowMin: Math.max(
+      1,
+      parseInt(settings.public_window_minutes || settings.rate_limit_window_minutes || '10', 10) || 10
+    ),
+    cooldownSec: Math.max(
+      0,
+      parseInt(settings.public_cooldown_seconds || settings.rate_limit_cooldown_seconds || '20', 10) || 20
+    ),
+  };
+}
+
+/**
+ * Pembatas Request (Rate Limiter) berbasis Google Sheets + re-entrant lock.
+ */
+function checkAndRecordRateLimit_(ss, actorKey, chatType, settings, policy) {
+  return withScriptLock_(10000, function () {
     var sheet = ensureSheetHeaders_(ss, SHEET_NAMES.RATE_LIMIT, SHEET_SCHEMAS.RateLimit);
     var rows = readSheetObjects_(sheet);
 
-    var maxReq = Math.max(1, parseInt(settings.rate_limit_max_requests || '5', 10) || 5);
-    var windowMin = Math.max(1, parseInt(settings.rate_limit_window_minutes || '5', 10) || 5);
-    var cooldownSec = Math.max(0, parseInt(settings.rate_limit_cooldown_seconds || '15', 10) || 15);
+    var maxReq =
+      policy && policy.maxReq
+        ? policy.maxReq
+        : Math.max(1, parseInt(settings.rate_limit_max_requests || '5', 10) || 5);
+    var windowMin =
+      policy && policy.windowMin
+        ? policy.windowMin
+        : Math.max(1, parseInt(settings.rate_limit_window_minutes || '5', 10) || 5);
+    var cooldownSec =
+      policy && policy.cooldownSec !== undefined
+        ? policy.cooldownSec
+        : Math.max(0, parseInt(settings.rate_limit_cooldown_seconds || '15', 10) || 15);
 
     var nowMs = Date.now();
     var nowWita = formatWita_(new Date(nowMs));
@@ -1201,13 +1626,12 @@ function checkAndRecordRateLimit_(ss, actorKey, chatType, settings) {
       last_request_wita: nowWita,
     });
     return { allowed: true, reason: '' };
-  } finally {
-    lock.releaseLock();
-  }
+  });
 }
 
 /**
  * Mengirim balasan pesan ke WhatsApp melalui API MiPOS (wa.mipos.id / ReChat).
+ * Menyertakan preview_url: false & linkPreview: false agar tautan tidak melebarkan pesan.
  */
 function sendMiposMessage_(settings, target, messageText, isGroup) {
   var props = PropertiesService.getScriptProperties();
@@ -1219,7 +1643,7 @@ function sendMiposMessage_(settings, target, messageText, isGroup) {
     return { ok: false, error: 'MIPOS_API_KEY belum diisi di Script Properties.' };
   }
   if (!endpoint) {
-    return { ok: false, error: 'mipos_send_endpoint belum dikonfigurasi di Settings.' };
+    return { ok: false, error: 'mipos_send_endpoint belum dikonfigurasi di Pengaturan.' };
   }
 
   var bodyObj = {
@@ -1231,7 +1655,10 @@ function sendMiposMessage_(settings, target, messageText, isGroup) {
     type: 'text',
     text: {
       body: messageText,
+      preview_url: false,
     },
+    preview_url: false,
+    linkPreview: false,
     message: messageText,
     is_group: Boolean(isGroup),
   };
@@ -1322,7 +1749,66 @@ function sendMiposMessage_(settings, target, messageText, isGroup) {
  * ============================================================================
  */
 
-function answerFromKnowledgeBase_(ss, question, settings) {
+function formatCleanCitationLabel_(chunk, docMeta) {
+  var isSheetSource =
+    (docMeta &&
+      (docMeta.source_mode === 'google_sheet_link' ||
+        String(docMeta.file_type || '').toUpperCase() === 'GSHEET' ||
+        String(docMeta.file_type || '').toUpperCase() === 'XLSX' ||
+        String(docMeta.file_type || '').toUpperCase() === 'XLS' ||
+        String(docMeta.file_type || '').toUpperCase() === 'CSV')) ||
+    /^Sheet\s+"/i.test(String(chunk.location_label || ''));
+
+  if (isSheetSource) {
+    // Jangan tampilkan nama sub-sheet / nomor baris yang rancu; gunakan nama sumber umum
+    return chunk.file_name ? chunk.file_name + ' (Data Internal DUWD)' : 'Data Internal DUWD';
+  }
+  var loc = String(chunk.location_label || '').trim();
+  return loc ? chunk.file_name + ' — ' + loc : chunk.file_name;
+}
+
+/**
+ * Merapikan hasil format Markdown AI menjadi format asli WhatsApp yang bersih:
+ * - Mengubah **tebal** -> *tebal* agar tidak ada bintang ganda terlihat
+ * - Mengubah bullet - atau * di awal baris -> • agar tidak bentrok dengan *tebal*
+ * - Menghapus spasi liar di dalam tanda *...* dan _..._
+ */
+function sanitizeWhatsAppMarkdown_(rawText) {
+  var text = String(rawText || '').replace(/\r\n/g, '\n');
+
+  // 1. Heading Markdown (# Judul) -> *Judul*
+  text = text.replace(/^[ \t]*#{1,6}[ \t]+(.+)$/gm, function (_, title) {
+    return '*' + title.replace(/\*+/g, '').trim() + '*';
+  });
+
+  // 2. Ubah bullet list Markdown (- item atau * item) -> • item SEBELUM merapikan *tebal*
+  text = text.replace(/^[ \t]*[-*•][ \t]+/gm, '• ');
+
+  // 3. Ubah ***tebal miring*** -> *_teks_* dan **tebal** -> *tebal*
+  text = text.replace(/\*{3}([^*\n]+?)\*{3}/g, function (_, inner) {
+    return '*_' + inner.trim() + '_*';
+  });
+  text = text.replace(/\*{2}([^*\n]+?)\*{2}/g, function (_, inner) {
+    return '*' + inner.trim() + '*';
+  });
+
+  // 4. Hapus sisa bintang ganda kosong atau berlebih (misal ** yang tak berpasangan)
+  text = text.replace(/\*{2,}/g, '*');
+
+  // 5. Pastikan tidak ada spasi di dalam tanda *...* atau _..._ yang bikin WhatsApp gagal render
+  text = text.replace(/\*[ \t]+([^*\n]+?)[ \t]*\*/g, '*$1*');
+  text = text.replace(/\*([^*\n]+?)[ \t]+\*/g, '*$1*');
+  text = text.replace(/_[ \t]+([^_\n]+?)[ \t]*_/g, '_$1_');
+  text = text.replace(/_([^_\n]+?)[ \t]+_/g, '_$1_');
+
+  // 6. Rapikan kasus • *Label:* yang terkadang menyisakan spasi ganda atau tanda datar dobel
+  text = text.replace(/^•[ \t]*-[ \t]*/gm, '• ');
+  text = text.replace(/\n{3,}/g, '\n\n');
+
+  return text.trim();
+}
+
+function answerFromKnowledgeBase_(ss, question, settings, policy) {
   var docsSheet = ensureSheetHeaders_(ss, SHEET_NAMES.DOCUMENTS, SHEET_SCHEMAS.Documents);
   var indexSheet = ensureSheetHeaders_(ss, SHEET_NAMES.INDEX, SHEET_SCHEMAS.DocumentsIndex);
 
@@ -1344,18 +1830,21 @@ function answerFromKnowledgeBase_(ss, question, settings) {
 
   var notFoundMsg =
     settings.not_found_message ||
-    'Mohon maaf, informasi yang Anda tanyakan tidak ditemukan dalam dokumen sumber resmi DUWD yang tersedia saat ini.';
+    'Mohon maaf, informasi yang Anda tanyakan belum tersedia pada arsip resmi DUWD saat ini.';
 
   if (allChunks.length === 0) {
     return {
-      answer: notFoundMsg + '\n\n(Belum ada dokumen sumber berstatus aktif di indeks DUWD.)',
+      answer: notFoundMsg,
       citations: [],
       matchedChunks: 0,
       status: 'NOT_FOUND',
     };
   }
 
-  var maxChunks = Math.max(4, Math.min(35, parseInt(settings.max_context_chunks || '18', 10) || 18));
+  var maxChunks =
+    policy && policy.maxChunks
+      ? policy.maxChunks
+      : Math.max(4, Math.min(35, parseInt(settings.max_context_chunks || '18', 10) || 18));
   var selectedChunks = selectRelevantCrossDocumentChunks_(allChunks, question, maxChunks);
 
   if (selectedChunks.length === 0) {
@@ -1369,15 +1858,14 @@ function answerFromKnowledgeBase_(ss, question, settings) {
 
   var contextBlocks = selectedChunks
     .map(function (c, idx) {
+      var docMeta = activeDocMap[String(c.doc_id)];
+      var citationLabel = formatCleanCitationLabel_(c, docMeta);
       return (
         '--- SUMBER #' +
         (idx + 1) +
         ' ---\n' +
-        'Nama Dokumen: ' +
-        c.file_name +
-        '\n' +
-        'Lokasi/Bagian: ' +
-        (c.location_label || 'Bagian ' + (c.chunk_order || 1)) +
+        'Label Sitasi Resmi: ' +
+        citationLabel +
         '\n' +
         'Isi Teks:\n' +
         String(c.content_text || '').trim()
@@ -1385,45 +1873,56 @@ function answerFromKnowledgeBase_(ss, question, settings) {
     })
     .join('\n\n');
 
+  var wordLimitGuidance =
+    policy && policy.maxWords > 0
+      ? 'Batas ketat peran penanya (' +
+        policy.label +
+        '): usahakan jawaban maksimal sekitar ' +
+        policy.maxWords +
+        ' kata (sehemat mungkin namun tetap jelas dan tuntas).'
+      : 'Gunakan kata seminimal mungkin agar hemat kuota, langsung ke inti jawaban; hanya uraikan panjang jika pertanyaan memang meminta penjelasan rinci, daftar lengkap, atau bunyi pasal utuh.';
+
   var extraInstruction = String(settings.system_instruction_extra || '').trim();
   var systemPrompt = [
-    'Anda adalah "DUWD Tanya Bot", asisten analisis dokumen resmi milik Departemen Urusan Wilayah dan Daerah (DUWD).',
+    'Anda adalah "DUWD - WA BOT", asisten informasi resmi Departemen Urusan Wilayah dan Daerah (DUWD).',
     '',
-    'ATURAN MUTLAK (TIDAK BOLEH DILANGGAR):',
-    '1. SUMBER TUNGGAL: Jawab HANYA berdasarkan teks "SUMBER DOKUMEN RESMI DUWD" yang diberikan pada prompt ini.',
-    '2. ANTI-HALUSINASI KETAT: DILARANG KERAS menggunakan pengetahuan umum di luar dokumen, menebak, mengarang bunyi pasal, angka, tanggal, atau program yang tidak tertulis secara eksplisit pada sumber.',
-    '3. ANALISIS LINTAS DOKUMEN & DATA SPESIFIK: Anda MAMPU dan WAJIB:',
-    '   - Menjawab pertanyaan faktual/spesifik secara presisi (misal bunyi pasal, ayat, angka, tabel, tanggal).',
-    '   - Menyusun narasi analitis lintas dokumen bila pertanyaan meminta keterkaitan (misalnya mengaitkan makna/definisi dari Dokumen A dengan rekomendasi program/kegiatan dari Dokumen B), selama setiap klaim dan tautan logisnya berakar langsung pada isi dokumen yang tersedia.',
-    '4. JIKA TIDAK DITEMUKAN: Jika informasi yang ditanyakan tidak ada atau tidak cukup didukung oleh dokumen sumber yang diberikan, JANGAN mengarang. Jawab dengan tegas menggunakan pesan berikut:',
+    'ATURAN MUTLAK:',
+    '1. SUMBER TUNGGAL: Jawab HANYA berdasarkan teks "SUMBER RESMI DUWD" yang diberikan.',
+    '2. ANTI-HALUSINASI KETAT: Dilarang keras mengarang fakta, pasal, angka, tanggal, atau program di luar sumber.',
+    '3. GABUNGKAN LINTAS SUMBER: Jika pertanyaan relevan atau bersinggungan dengan 2 atau lebih sumber, gabungkan informasinya secara ringkas dan utuh.',
+    '4. JIKA TIDAK DITEMUKAN: Jawab tegas dengan kalimat berikut tanpa mengarang:',
     '   "' + notFoundMsg + '"',
-    '5. WAJIB SITASI SUMBER: Setiap informasi penting wajib disertai rujukan dokumen, dan di bagian paling bawah jawaban WAJIB mencantumkan bagian:',
+    '5. HEMAT KATA & KUOTA: ' + wordLimitGuidance + ' Hilangkan basa-basi pembuka/penutup yang tidak perlu.',
+    '6. SITASI BERSIH: Di akhir jawaban cantumkan:',
     '   *Sumber Referensi:*',
-    '   - [Nama Dokumen] — [Halaman/Slide/Sheet/Bagian]',
-    '6. PANJANG JAWABAN ADAPTIF SESUAI KONTEKS: Tidak semua pesan harus dijawab panjang. Jika pertanyaan bersifat singkat, langsung, atau menanyakan fakta spesifik (seperti jumlah, jadwal, nama, atau definisi singkat), jawab secara RINGKAS, padat, dan langsung ke inti (1-4 kalimat atau poin singkat). Hanya berikan penjelasan panjang dan terperinci jika pertanyaan memang memerlukan uraian mendalam, daftar lengkap, perbandingan, bunyi pasal utuh, atau analisis lintas dokumen.',
-    '7. FORMAT WHATSAPP & EMOTICON NATURAL: Gunakan bahasa Indonesia yang jelas, sopan, dan rapi dengan *tebal* secukupnya untuk poin penting, tanpa markdown heading (#) berlebihan. Emoticon/emoji TIDAK wajib dipakai di setiap pesan — prioritaskan teks bersih tanpa emoticon, dan hanya gunakan sesekali secara wajar bila benar-benar relevan (jangan berlebihan).',
+    '   • [Gunakan persis "Label Sitasi Resmi" yang tertulis pada sumber]',
+    '   Untuk sumber tabel/spreadsheet JANGAN pernah menyebut nama tab/sheet atau nomor baris; cukup sebut nama sumber atau "Data Internal DUWD".',
+    '7. FORMAT WHATSAPP RAPI: Gunakan *teks* (1 bintang) untuk tebal, _teks_ untuk miring, dan simbol • untuk poin (DILARANG memakai **bintang ganda**, # heading, atau - / * sebagai bullet). Emoticon tidak wajib; prioritaskan teks bersih tanpa emoticon.',
+    '8. BAHASA ALAMI: Hindari istilah teknis yang tidak perlu dibaca pengguna (seperti aplikasi, database, sinkron, sistem, indeks, API).',
   ];
   if (extraInstruction) {
     systemPrompt.push('');
-    systemPrompt.push('CATATAN TAMBAHAN ADMIN DUWD: ' + extraInstruction);
+    systemPrompt.push('CATATAN TAMBAHAN DUWD: ' + extraInstruction);
   }
 
   var userPrompt =
-    'PERTANYAAN PENGGUNA:\n' +
+    'PERTANYAAN:\n' +
     question +
     '\n\n' +
-    'SUMBER DOKUMEN RESMI DUWD:\n' +
+    'SUMBER RESMI DUWD:\n' +
     contextBlocks +
     '\n\n' +
-    'Susun jawaban yang akurat, proporsional (ringkas bila pertanyaannya sederhana, detail bila memang dibutuhkan), natural tanpa emoticon berlebihan, 100% setia pada sumber di atas, dan sertakan *Sumber Referensi:* di akhir jawaban.';
+    'Jawab sejelas dan sehemat kata mungkin berdasarkan sumber di atas, format rapi untuk WhatsApp, dan akhiri dengan *Sumber Referensi:*.';
 
   var modelName = (settings.gemini_model || 'gemini-2.5-flash').trim();
-  var answerText = callGeminiText_(modelName, systemPrompt.join('\n'), userPrompt);
+  var maxOutTokens = policy && policy.maxOutputTokens ? policy.maxOutputTokens : 0;
+  var rawAnswerText = callGeminiText_(modelName, systemPrompt.join('\n'), userPrompt, maxOutTokens);
+  var answerText = sanitizeWhatsAppMarkdown_(rawAnswerText);
 
   var uniqueCitations = [];
   var seenCit = {};
   selectedChunks.forEach(function (c) {
-    var label = c.file_name + ' — ' + (c.location_label || 'Bagian ' + (c.chunk_order || 1));
+    var label = formatCleanCitationLabel_(c, activeDocMap[String(c.doc_id)]);
     if (!seenCit[label] && answerText.indexOf(c.file_name) !== -1) {
       seenCit[label] = true;
       uniqueCitations.push(label);
@@ -1431,7 +1930,7 @@ function answerFromKnowledgeBase_(ss, question, settings) {
   });
   if (uniqueCitations.length === 0) {
     selectedChunks.slice(0, 5).forEach(function (c) {
-      var label = c.file_name + ' — ' + (c.location_label || 'Bagian ' + (c.chunk_order || 1));
+      var label = formatCleanCitationLabel_(c, activeDocMap[String(c.doc_id)]);
       if (!seenCit[label]) {
         seenCit[label] = true;
         uniqueCitations.push(label);
@@ -1678,17 +2177,19 @@ function handleAdminAction_(payload, queryParams) {
     var customMsg = String(payload.message || '').trim();
     var textToSend =
       customMsg ||
-      '*Tes Koneksi DUWD Tanya Bot*\n' +
+      '*Tes Koneksi DUWD - WA BOT*\n' +
         'Grup Admin: ' +
         groupName +
         '\nWaktu: ' +
         formatWita_(new Date()) +
-        '\n\nKoneksi pengiriman pesan WhatsApp dari Google Apps Script ke MiPOS berhasil aktif.';
+        '\n\nPengiriman pesan WhatsApp ke Grup Admin berhasil aktif.';
     var sendTest = sendMiposMessage_(settingsTest, groupId, textToSend, groupId.indexOf('@g.us') !== -1);
     if (!sendTest.ok) {
       throw new Error('Gagal mengirim tes ke MiPOS: ' + sendTest.error);
     }
-    recordWaSentQuota_(ss, settingsTest.gemini_model || 'gemini-2.5-flash', 1);
+    if (!sendTest.skippedDuplicate) {
+      recordWaSentQuota_(ss, settingsTest.gemini_model || 'gemini-2.5-flash', 1);
+    }
     return jsonResponse_({
       ok: true,
       data: {
@@ -1721,6 +2222,20 @@ function buildDashboardPayload_(ss) {
   var rateLimitedCount = logs.filter(function (l) {
     return String(l.status || '') === 'RATE_LIMITED';
   }).length;
+
+  var totalMs = 0;
+  var msCount = 0;
+  logs.forEach(function (l) {
+    var ms = Number(l.response_ms) || 0;
+    if (ms > 0) {
+      totalMs += ms;
+      msCount++;
+    }
+  });
+  var avgResponseMs = msCount > 0 ? Math.round(totalMs / msCount) : 0;
+
+  var superAdminCount = Object.keys(parseWaNumberList_(settings.super_admin_numbers || '')).length;
+  var adminCount = Object.keys(loadAdminNumberMap_(settings)).length;
 
   // Urutkan dokumen dan log dari yang terbaru
   var cleanDocs = docs
@@ -1777,6 +2292,9 @@ function buildDashboardPayload_(ss) {
       triggerKeyword: settings.trigger_keyword || 'duwd-tanya',
       geminiModel: settings.gemini_model || 'gemini-2.5-flash',
       serverTimeWita: formatWita_(new Date()),
+      superAdminCount: superAdminCount,
+      adminCount: adminCount,
+      avgResponseMs: avgResponseMs,
     },
     documents: cleanDocs,
     logs: cleanLogs,
@@ -1823,6 +2341,16 @@ function saveSettingsMap_(ss, updates) {
       });
     }
   });
+
+  // Segarkan cache routing cepat & direktori admin bila pengaturan diubah
+  try {
+    var cache = CacheService.getScriptCache();
+    cache.remove('duwd_fast_routing_v1');
+    if (updates.admin_directory_sheet_url !== undefined) {
+      var sid = extractDriveId_(String(updates.admin_directory_sheet_url || ''));
+      if (sid) cache.remove('duwd_admin_dir_' + shortHash_(sid));
+    }
+  } catch (e) {}
 
   return getSettingsMap_(ss);
 }
@@ -2527,7 +3055,13 @@ function handleResetRateLimit_(ss, actorKey) {
  * ============================================================================
  */
 
-function callGeminiText_(modelName, systemInstruction, userPrompt) {
+function callGeminiText_(modelName, systemInstruction, userPrompt, maxOutputTokens) {
+  var genConfig = {
+    temperature: 0.15,
+  };
+  if (maxOutputTokens && Number(maxOutputTokens) > 0) {
+    genConfig.maxOutputTokens = Number(maxOutputTokens);
+  }
   var payload = {
     system_instruction: {
       parts: [{ text: systemInstruction }],
@@ -2538,9 +3072,7 @@ function callGeminiText_(modelName, systemInstruction, userPrompt) {
         parts: [{ text: userPrompt }],
       },
     ],
-    generationConfig: {
-      temperature: 0.15,
-    },
+    generationConfig: genConfig,
   };
   return executeGeminiRequest_(modelName, payload);
 }
@@ -2725,9 +3257,7 @@ function normalizeDateWitaValue_(rawVal) {
  * Mencatat pemakaian kuota Gemini API harian per model ke tab QuotaUsage (header dinamis).
  */
 function recordQuotaUsage_(modelName, outcome, inputTokens, outputTokens, totalTokens) {
-  var lock = LockService.getScriptLock();
-  lock.waitLock(10000);
-  try {
+  return withScriptLock_(10000, function () {
     var ss = getSpreadsheet_();
     var sheet = ensureSheetHeaders_(ss, SHEET_NAMES.QUOTA_USAGE, SHEET_SCHEMAS.QuotaUsage);
     var rows = readSheetObjects_(sheet);
@@ -2780,18 +3310,14 @@ function recordQuotaUsage_(modelName, outcome, inputTokens, outputTokens, totalT
         last_updated_wita: nowWita,
       });
     }
-  } finally {
-    lock.releaseLock();
-  }
+  });
 }
 
 /**
  * Mencatat jumlah pesan WhatsApp keluar yang berhasil dikirim via MiPOS.
  */
 function recordWaSentQuota_(ss, modelName, count) {
-  var lock = LockService.getScriptLock();
-  lock.waitLock(10000);
-  try {
+  return withScriptLock_(10000, function () {
     var sheet = ensureSheetHeaders_(ss, SHEET_NAMES.QUOTA_USAGE, SHEET_SCHEMAS.QuotaUsage);
     var rows = readSheetObjects_(sheet);
     var today = formatDateWita_(new Date());
@@ -2831,9 +3357,7 @@ function recordWaSentQuota_(ss, modelName, count) {
         last_updated_wita: nowWita,
       });
     }
-  } finally {
-    lock.releaseLock();
-  }
+  });
 }
 
 /**
@@ -2969,17 +3493,57 @@ function formatNumberId_(num) {
   return String(Math.round(Number(num) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
 }
 
+/**
+ * Menghitung estimasi waktu reset kuota harian Gemini berikutnya (00:00 Pacific Time)
+ * lalu menampilkannya secara akurat dalam hari, tanggal, dan jam WITA (Asia/Makassar).
+ */
+function getNextGeminiResetWita_() {
+  var now = new Date();
+  // Cari jam ke depan yang jatuh tepat pada pukul 00:00 di zona waktu America/Los_Angeles
+  var candidateMs = Math.ceil(now.getTime() / (60 * 60 * 1000)) * (60 * 60 * 1000);
+  var resetDate = new Date(candidateMs + 60 * 60 * 1000);
+  for (var h = 1; h <= 26; h++) {
+    var d = new Date(candidateMs + h * 60 * 60 * 1000);
+    var ptHour = Utilities.formatDate(d, 'America/Los_Angeles', 'HH');
+    if (ptHour === '00') {
+      resetDate = d;
+      break;
+    }
+  }
+  var dayNames = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  var monthNames = [
+    'Januari',
+    'Februari',
+    'Maret',
+    'April',
+    'Mei',
+    'Juni',
+    'Juli',
+    'Agustus',
+    'September',
+    'Oktober',
+    'November',
+    'Desember',
+  ];
+  var dayNum = parseInt(Utilities.formatDate(resetDate, TIMEZONE_WITA, 'u'), 10) % 7; // 1=Mon..7=Sun -> 0=Sun
+  var dateNum = Utilities.formatDate(resetDate, TIMEZONE_WITA, 'd');
+  var monthIdx = parseInt(Utilities.formatDate(resetDate, TIMEZONE_WITA, 'M'), 10) - 1;
+  var yearNum = Utilities.formatDate(resetDate, TIMEZONE_WITA, 'yyyy');
+  var timeStr = Utilities.formatDate(resetDate, TIMEZONE_WITA, 'HH:mm');
+  return dayNames[dayNum] + ', ' + dateNum + ' ' + monthNames[monthIdx] + ' ' + yearNum + ' pukul ' + timeStr + ' WITA';
+}
+
 function formatQuotaReportText_(summary, settings, contextLabel) {
   var groupLabel = summary.adminGroupName ? ' (' + summary.adminGroupName + ')' : '';
+  var threshold = Math.max(50, Math.min(99, parseInt(settings.quota_low_threshold_pct || '80', 10) || 80));
   var statusAlert =
-    summary.todayRequests429 > 0 || summary.todayRequestUsagePct >= 80
-      ? 'Status: Perhatian — penggunaan kuota tinggi atau terdeteksi batas 429.'
+    summary.todayRequests429 > 0 || summary.todayRequestUsagePct >= threshold
+      ? '*Status: Perhatian — kuota mulai menipis atau terdeteksi batas 429.*'
       : 'Status: Aman.';
 
   var lines = [
-    '*Update Kuota DUWD Tanya Bot*' + groupLabel,
+    '*Update Kuota DUWD - WA BOT*' + groupLabel,
     'Tanggal: ' + summary.todayWita + ' (' + formatWita_(new Date()) + ')',
-    'Model Aktif: `' + (settings.gemini_model || 'gemini-2.5-flash') + '`',
     '',
     '*Pemakaian Request Hari Ini:*',
     '• Terpakai: *' +
@@ -2989,17 +3553,15 @@ function formatQuotaReportText_(summary, settings, contextLabel) {
       '* (' +
       summary.todayRequestUsagePct +
       '%)',
-    '• Sisa Kuota Request: *' + formatNumberId_(summary.todayRemainingRequests) + ' req*',
+    '• Sisa Kuota: *' + formatNumberId_(summary.todayRemainingRequests) + ' permintaan*',
     '• Berhasil: ' +
       formatNumberId_(summary.todayRequestsSuccess) +
-      ' | Kena Limit 429: ' +
+      ' | Limit 429: ' +
       formatNumberId_(summary.todayRequests429) +
-      ' | Error: ' +
+      ' | Gagal: ' +
       formatNumberId_(summary.todayRequestsError),
     '',
-    '*Pemakaian Token Gemini Hari Ini:*',
-    '• Input: ' + formatNumberId_(summary.todayInputTokens) + ' token',
-    '• Output: ' + formatNumberId_(summary.todayOutputTokens) + ' token',
+    '*Pemakaian Token Hari Ini:*',
     '• Total: *' +
       formatNumberId_(summary.todayTotalTokens) +
       ' / ' +
@@ -3008,15 +3570,16 @@ function formatQuotaReportText_(summary, settings, contextLabel) {
       summary.todayTokenUsagePct +
       '%)',
     '• Sisa Estimasi Token: *' + formatNumberId_(summary.todayRemainingTokens) + ' token*',
-    '• Pesan WA Terkirim Hari Ini: ' + formatNumberId_(summary.todayWaSent) + ' pesan',
+    '• Pesan WA Terkirim: ' + formatNumberId_(summary.todayWaSent) + ' pesan',
     '',
     statusAlert,
   ];
 
   if (contextLabel) {
-    lines.push('Pemicu Update: ' + contextLabel);
+    lines.push('Pemicu: ' + contextLabel);
   }
-  lines.push('Detail kuota resmi Google: https://ai.dev/rate-limit');
+  // Tanpa https:// agar WhatsApp tidak memunculkan kotak preview link yang memanjangkan pesan
+  lines.push('Cek kuota akun asli: ai.dev/rate-limit');
   return lines.join('\n');
 }
 
@@ -3035,7 +3598,7 @@ function sendQuotaUpdateToAdminGroup_(ss, settings, contextLabel) {
   var isGroup = groupId.indexOf('@g.us') !== -1 || groupId.indexOf('-') !== -1;
   var sendRes = sendMiposMessage_(settings, groupId, reportText, isGroup);
 
-  if (sendRes.ok) {
+  if (sendRes.ok && !sendRes.skippedDuplicate) {
     try {
       recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
     } catch (e) {}
@@ -3048,25 +3611,65 @@ function sendQuotaUpdateToAdminGroup_(ss, settings, contextLabel) {
   };
 }
 
+/**
+ * Mengirim peringatan singkat & tebal khusus ke Grup WA Admin saat kuota tinggal sedikit.
+ * Dibatasi agar tidak berulang/spam pada tingkat ambang yang sama.
+ */
+function sendLowQuotaShortAlert_(ss, settings, boldText, bucketTag) {
+  var groupId = String(settings.admin_group_id || '').trim();
+  if (!groupId) return;
+
+  var today = formatDateWita_(new Date());
+  var alertKey = 'duwd_low_alert_' + today + '_' + String(bucketTag || 'low');
+  try {
+    var cache = CacheService.getScriptCache();
+    if (cache.get(alertKey)) return;
+    cache.put(alertKey, '1', 1800); // Tahan minimal 30 menit per level peringatan
+  } catch (e) {}
+
+  var isGroup = groupId.indexOf('@g.us') !== -1 || groupId.indexOf('-') !== -1;
+  var sendRes = sendMiposMessage_(settings, groupId, boldText, isGroup);
+  if (sendRes.ok && !sendRes.skippedDuplicate) {
+    try {
+      recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
+    } catch (e2) {}
+  }
+}
+
 function maybeNotifyAdminGroupQuota_(ss, settings, contextLabel) {
   var enabled = String(settings.quota_notify_enabled || 'true').toLowerCase() === 'true';
   var groupId = String(settings.admin_group_id || '').trim();
-  if (!enabled || !groupId) return;
+  if (!groupId) return;
 
-  var mode = String(settings.quota_notify_mode || 'every_interaction').trim();
   var quotaData = buildQuotaSummaryAndHistory_(ss, settings);
   var s = quotaData.summary;
+  var threshold = Math.max(50, Math.min(99, parseInt(settings.quota_low_threshold_pct || '80', 10) || 80));
 
+  // 1. Peringatan khusus singkat & tebal saat kuota tinggal sedikit (tetap aktif walau mode laporan reguler jarang)
+  var maxPct = Math.max(s.todayRequestUsagePct, s.todayTokenUsagePct);
+  if (maxPct >= threshold || s.todayRequests429 > 0) {
+    var remPct = Math.max(0, 100 - maxPct);
+    var bucket = maxPct >= 95 ? '95' : maxPct >= 90 ? '90' : String(threshold);
+    var shortAlert =
+      '*PERINGATAN KUOTA DUWD - WA BOT*\n' +
+      '*Sisa kuota hari ini tinggal ' +
+      formatNumberId_(s.todayRemainingRequests) +
+      ' permintaan (' +
+      remPct +
+      '% tersisa). Harap pantau penggunaan.*';
+    sendLowQuotaShortAlert_(ss, settings, shortAlert, bucket);
+  }
+
+  if (!enabled) return;
+
+  var mode = String(settings.quota_notify_mode || 'every_interaction').trim();
   var shouldSend = false;
   if (mode === 'every_interaction') {
     shouldSend = true;
   } else if (mode === 'every_5_requests') {
-    shouldSend =
-      s.todayRequestsTotal > 0 &&
-      (s.todayRequestsTotal % 5 === 0 || s.todayRequests429 > 0 || s.todayRequestUsagePct >= 80);
+    shouldSend = s.todayRequestsTotal > 0 && s.todayRequestsTotal % 5 === 0;
   } else if (mode === 'threshold_only') {
-    shouldSend =
-      s.todayRequestUsagePct >= 75 || s.todayTokenUsagePct >= 75 || s.todayRequests429 > 0;
+    shouldSend = false; // Sudah ditangani oleh peringatan singkat tebal di atas
   } else {
     shouldSend = true;
   }

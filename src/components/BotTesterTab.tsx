@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { BookMarked, Loader2, Send, Trash2 } from 'lucide-react';
+import { BookMarked, Loader2, RefreshCw, Send, Trash2 } from 'lucide-react';
 import { runBotTestQuery } from '../services/gasApi';
 import type { AppTab, ConnectionConfig, DashboardPayload, TestQueryMessage } from '../types';
 
 interface BotTesterTabProps {
   connection: ConnectionConfig;
   dashboard: DashboardPayload | null;
+  loading: boolean;
   onRefreshLogs: () => void;
   onNotify: (kind: 'success' | 'error' | 'info', title: string, message?: string) => void;
   onNavigate: (tab: AppTab) => void;
@@ -20,6 +21,7 @@ const SAMPLE_QUESTIONS = [
 export function BotTesterTab({
   connection,
   dashboard,
+  loading,
   onRefreshLogs,
   onNotify,
   onNavigate,
@@ -104,16 +106,33 @@ export function BotTesterTab({
           </p>
         </div>
 
-        {messages.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setMessages([])}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/80 text-xs font-medium text-slate-700 hover:bg-white whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            Bersihkan Percakapan
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {connection.connected && (
+            <button
+              type="button"
+              disabled={loading}
+              onClick={onRefreshLogs}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/85 text-xs font-semibold text-slate-800 hover:bg-white disabled:opacity-60 whitespace-nowrap cursor-pointer"
+            >
+              {loading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0071E3]" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              {loading ? 'Memuat...' : 'Perbarui'}
+            </button>
+          )}
+          {messages.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setMessages([])}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/80 text-xs font-medium text-slate-700 hover:bg-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Bersihkan
+            </button>
+          )}
+        </div>
       </div>
 
       <section className="ios-surface rounded-3xl overflow-hidden flex flex-col min-h-[540px]">
@@ -192,7 +211,7 @@ export function BotTesterTab({
                 </div>
 
                 <div className="mt-1.5 px-1 flex items-center gap-2 text-[11px] text-slate-500 font-mono tabular-nums">
-                  <span>{msg.role === 'user' ? 'Anda' : 'DUWD Tanya Bot'}</span>
+                  <span>{msg.role === 'user' ? 'Anda' : 'DUWD - WA BOT'}</span>
                   {msg.timestampWita && (
                     <>
                       <span aria-hidden="true">·</span>
@@ -219,7 +238,7 @@ export function BotTesterTab({
           {sending && (
             <div className="flex items-center gap-2.5 text-xs text-slate-600">
               <Loader2 className="w-4 h-4 animate-spin text-[#0071E3]" />
-              <span>Mencari potongan lintas dokumen &amp; menyusun jawaban berbasis sumber...</span>
+              <span>Mencari potongan lintas sumber &amp; menyusun jawaban ringkas akurat...</span>
             </div>
           )}
         </div>
@@ -244,8 +263,12 @@ export function BotTesterTab({
             disabled={!input.trim() || sending}
             className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-2xl bg-[#0071E3] text-white text-sm font-semibold hover:bg-[#0062C4] disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <Send className="w-4 h-4" />
-            Kirim Uji
+            {sending ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Send className="w-4 h-4" />
+            )}
+            {sending ? 'Memproses...' : 'Kirim Uji'}
           </button>
         </form>
       </section>
