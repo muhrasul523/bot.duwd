@@ -10,9 +10,11 @@ import {
   Link2,
   RotateCcw,
   Save,
+  Send,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Users,
 } from 'lucide-react';
 import codeGsSource from '../../code.gs?raw';
 import {
@@ -28,6 +30,7 @@ import {
   rasterizeImageToFaviconPng,
   saveBotSettings,
   saveFaviconLocally,
+  sendTestAdminGroupMessage,
 } from '../services/gasApi';
 import type { BotSettings, ConnectionConfig, DashboardPayload } from '../types';
 
@@ -35,6 +38,8 @@ interface SettingsDeployTabProps {
   connection: ConnectionConfig;
   dashboard: DashboardPayload | null;
   connecting: boolean;
+  prefillAdminGroup?: { id: string; name?: string } | null;
+  onClearPrefillAdminGroup?: () => void;
   onConnect: (webAppUrl: string, adminToken: string) => Promise<void>;
   onDisconnect: () => void;
   onDashboardUpdate: (data: DashboardPayload) => void;
@@ -61,12 +66,20 @@ const EMPTY_SETTINGS: BotSettings = {
   mipos_device_id: '',
   system_instruction_extra: '',
   site_favicon_data: '',
+  admin_group_name: '',
+  admin_group_id: '',
+  quota_daily_limit_requests: '250',
+  quota_daily_limit_tokens: '250000',
+  quota_notify_enabled: 'true',
+  quota_notify_mode: 'every_interaction',
 };
 
 export function SettingsDeployTab({
   connection,
   dashboard,
   connecting,
+  prefillAdminGroup,
+  onClearPrefillAdminGroup,
   onConnect,
   onDisconnect,
   onDashboardUpdate,
@@ -85,6 +98,7 @@ export function SettingsDeployTab({
   }));
   const [savingSettings, setSavingSettings] = useState(false);
   const [initializingSheets, setInitializingSheets] = useState(false);
+  const [testingAdminGroup, setTestingAdminGroup] = useState(false);
 
   const [copiedCode, setCopiedCode] = useState(false);
   const [completedSteps, setCompletedSteps] = useState<Record<number, boolean>>({});
@@ -107,6 +121,23 @@ export function SettingsDeployTab({
       });
     }
   }, [dashboard?.settings]);
+
+  useEffect(() => {
+    if (prefillAdminGroup?.id) {
+      setSection('config');
+      setForm((prev) => ({
+        ...prev,
+        admin_group_id: prefillAdminGroup.id,
+        admin_group_name: prefillAdminGroup.name || prev.admin_group_name || 'Grup WA Admin DUWD',
+      }));
+      onNotify(
+        'info',
+        'ID Grup Admin diisikan otomatis',
+        'Klik "Simpan Pengaturan ke Sheet" atau "Tes Kirim ke Grup Admin" untuk mengaktifkannya.'
+      );
+      onClearPrefillAdminGroup?.();
+    }
+  }, [prefillAdminGroup, onClearPrefillAdminGroup, onNotify]);
 
   async function handleFaviconFilePicked(file: File | null) {
     if (!file) return;
@@ -152,7 +183,7 @@ export function SettingsDeployTab({
       onNotify(
         'success',
         'Struktur Google Sheets siap',
-        `Spreadsheet "${res.spreadsheetName}" memiliki 5 tab lengkap (${res.sheets.join(', ')}).`
+        `Spreadsheet "${res.spreadsheetName}" memiliki ${res.sheets.length} tab lengkap (${res.sheets.join(', ')}).`
       );
       await onConnect(connection.webAppUrl, connection.adminToken);
     } catch (err) {
@@ -189,6 +220,43 @@ export function SettingsDeployTab({
       onNotify('error', 'Gagal menyimpan pengaturan', err instanceof Error ? err.message : '');
     } finally {
       setSavingSettings(false);
+    }
+  }
+
+  async function handleTestAdminGroup() {
+    if (!connection.connected) {
+      onNotify('info', 'Hubungkan backend Apps Script terlebih dahulu');
+      return;
+    }
+    const targetGroupId = (form.admin_group_id || '').trim();
+    if (!targetGroupId) {
+      onNotify(
+        'info',
+        'Isi ID Grup WA Admin terlebih dahulu',
+        'Masukkan ID Grup (contoh: 120363...@g.us) lalu klik tombol ini lagi.'
+      );
+      return;
+    }
+    setTestingAdminGroup(true);
+    try {
+      // Pastikan ID & Nama Grup terbaru tersimpan ke Sheet sebelum mengirim pesan tes
+      const updated = await saveBotSettings(connection.webAppUrl, connection.adminToken, {
+        admin_group_name: (form.admin_group_name || '').trim(),
+        admin_group_id: targetGroupId,
+        mipos_send_endpoint: form.mipos_send_endpoint,
+        mipos_device_id: form.mipos_device_id,
+      });
+      onDashboardUpdate(updated);
+      const res = await sendTestAdminGroupMessage(connection.webAppUrl, connection.adminToken);
+      onNotify('success', 'Pesan tes terkirim ke Grup WA Admin', res.detail);
+    } catch (err) {
+      onNotify(
+        'error',
+        'Pengiriman pesan tes ke MiPOS gagal',
+        err instanceof Error ? err.message : 'Periksa MIPOS_API_KEY, Endpoint, dan ID Grup.'
+      );
+    } finally {
+      setTestingAdminGroup(false);
     }
   }
 
@@ -267,15 +335,30 @@ export function SettingsDeployTab({
       {section === 'config' && (
         <div className="space-y-6">
           {/* GAS Web App Connection Card */}
-          <form onSubmit={handleConnectSubmit} className="ios-surface rounded-3xl p-6 sm:p-8 space-y-5">
+          <form
+            onSubmit={handleConnectSubmit}
+            autoComplete="on"
+            className="ios-surface rounded-3xl p-6 sm:p-8 space-y-5"
+          >
+            {/* Hidden username anchor agar Pengelola Sandi Chrome/Edge dapat menyimpan & autofill Admin Token 1 klik */}
+            <input
+              type="text"
+              name="username"
+              value="admin-duwd-tanya-bot"
+              readOnly
+              autoComplete="username"
+              tabIndex={-1}
+              aria-hidden="true"
+              className="sr-only"
+            />
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-lg font-bold text-slate-900">
                   1. Koneksi Endpoint Google Apps Script
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Token Admin hanya disimpan sementara di memori sesi browser (tidak ditulis ke
-                  penyimpanan lokal).
+                  Demi keamanan, Token Admin tidak ditulis ke penyimpanan lokal browser — Anda dapat
+                  menyimpannya di Pengelola Sandi Chrome/Edge untuk isi otomatis (autofill) 1 klik.
                 </p>
               </div>
               {connection.connected && (
@@ -296,6 +379,8 @@ export function SettingsDeployTab({
                 </label>
                 <input
                   type="url"
+                  name="webapp_url"
+                  autoComplete="url"
                   required
                   value={urlInput}
                   onChange={(e) => setUrlInput(e.target.value)}
@@ -310,6 +395,8 @@ export function SettingsDeployTab({
                 </label>
                 <input
                   type="password"
+                  name="password"
+                  autoComplete="current-password"
                   required
                   value={tokenInput}
                   onChange={(e) => setTokenInput(e.target.value)}
@@ -327,7 +414,9 @@ export function SettingsDeployTab({
                 className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
               >
                 <Database className="w-3.5 h-3.5 text-[#0071E3]" />
-                {initializingSheets ? 'Membuat 5 Tab Sheet...' : 'Inisialisasi / Verifikasi 5 Tab Sheet'}
+                {initializingSheets
+                  ? 'Membuat 6 Tab Sheet...'
+                  : 'Inisialisasi / Verifikasi 6 Tab Sheet'}
               </button>
 
               <button
@@ -396,6 +485,9 @@ export function SettingsDeployTab({
                   onChange={(e) => setForm({ ...form, trigger_keyword: e.target.value })}
                   className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
                 />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Huruf besar/kecil bebas &amp; boleh di awal, tengah, atau akhir pesan.
+                </p>
               </div>
 
               <div className="lg:col-span-3">
@@ -597,6 +689,125 @@ export function SettingsDeployTab({
               </div>
             </div>
 
+            {/* Grup WA Admin & Notifikasi Sisa Kuota */}
+            <div className="pt-4 border-t border-slate-200/75 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <Users className="w-4 h-4 text-[#0071E3] mt-0.5 shrink-0" />
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900">
+                      Grup WA Admin &amp; Notifikasi Update Sisa Kuota
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Masukkan nama dan ID Grup WA Admin agar bot otomatis mengirim update sisa kuota
+                      harian. Jika belum tahu ID Grup, kirim 1 pesan apa saja di grup lalu cek tab{' '}
+                      <span className="font-semibold text-slate-700">Kuota</span> untuk menangkap ID
+                      Grup otomatis.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={!connection.connected || testingAdminGroup}
+                  onClick={handleTestAdminGroup}
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+                >
+                  <Send className="w-3.5 h-3.5 text-[#0071E3]" />
+                  {testingAdminGroup ? 'Mengirim Tes...' : 'Tes Kirim ke Grup Admin'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Nama Grup WA Admin
+                  </label>
+                  <input
+                    type="text"
+                    value={form.admin_group_name || ''}
+                    onChange={(e) => setForm({ ...form, admin_group_name: e.target.value })}
+                    placeholder="Contoh: Admin DUWD Tanya Bot"
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    ID Grup WA Admin (Format @g.us)
+                  </label>
+                  <input
+                    type="text"
+                    value={form.admin_group_id || ''}
+                    onChange={(e) => setForm({ ...form, admin_group_id: e.target.value })}
+                    placeholder="Contoh: 120363123456789012@g.us"
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Notifikasi Kuota ke Grup
+                  </label>
+                  <select
+                    value={form.quota_notify_enabled || 'true'}
+                    onChange={(e) => setForm({ ...form, quota_notify_enabled: e.target.value })}
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                  >
+                    <option value="true">Aktif (Otomatis)</option>
+                    <option value="false">Nonaktif (Manual saja)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Frekuensi Update Kuota
+                  </label>
+                  <select
+                    value={form.quota_notify_mode || 'every_interaction'}
+                    onChange={(e) => setForm({ ...form, quota_notify_mode: e.target.value })}
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                  >
+                    <option value="every_interaction">Setiap kali bot membalas WA</option>
+                    <option value="every_5_requests">Setiap kelipatan 5 request</option>
+                    <option value="threshold_only">Hanya saat kuota &gt;= 75% / 429</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Target Batas Request / Hari
+                  </label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={50000}
+                    value={form.quota_daily_limit_requests || '250'}
+                    onChange={(e) =>
+                      setForm({ ...form, quota_daily_limit_requests: e.target.value })
+                    }
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Target Batas Token / Hari
+                  </label>
+                  <input
+                    type="number"
+                    min={10000}
+                    max={50000000}
+                    step={10000}
+                    value={form.quota_daily_limit_tokens || '250000'}
+                    onChange={(e) => setForm({ ...form, quota_daily_limit_tokens: e.target.value })}
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                  />
+                </div>
+              </div>
+            </div>
+
             {/* Favicon / Logo Portal Uploader */}
             <div className="pt-4 border-t border-slate-200/75 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-center gap-4">
@@ -674,7 +885,7 @@ export function SettingsDeployTab({
         <div className="space-y-6">
           <div className="ios-surface rounded-3xl p-6 sm:p-7">
             <h2 className="font-display text-lg font-bold text-slate-900">
-              Rancangan 5 Tab Google Sheets (Pemetaan Header Dinamis)
+              Rancangan 6 Tab Google Sheets (Pemetaan Header Dinamis)
             </h2>
             <p className="mt-1 text-sm text-slate-600">
               Seluruh fungsi di <span className="font-mono">code.gs</span> membaca dan menulis

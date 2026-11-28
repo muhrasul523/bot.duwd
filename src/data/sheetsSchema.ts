@@ -78,12 +78,29 @@ export const GOOGLE_SHEETS_SCHEMA: SheetTabSpec[] = [
   },
   {
     tabName: 'Settings',
-    summary: 'Parameter kendali bot yang dibaca dinamis oleh code.gs dan dapat diubah dari Web Admin.',
+    summary: 'Parameter kendali bot, Grup WA Admin, batas kuota harian, dan favicon yang dibaca dinamis oleh code.gs.',
     columns: [
-      { name: 'setting_key', purpose: 'Nama kunci pengaturan', example: 'trigger_keyword / drive_folder_id / bot_active' },
+      { name: 'setting_key', purpose: 'Nama kunci pengaturan', example: 'trigger_keyword / drive_folder_id / admin_group_id' },
       { name: 'setting_value', purpose: 'Nilai pengaturan aktif', example: 'duwd-tanya' },
       { name: 'description', purpose: 'Penjelasan fungsi pengaturan', example: 'Kata kode pemicu bot WhatsApp' },
       { name: 'updated_at_wita', purpose: 'Waktu perubahan terakhir (WITA)', example: '2026-11-28 08:30:00 WITA' },
+    ],
+  },
+  {
+    tabName: 'QuotaUsage',
+    summary: 'Catatan harian (WITA) pemakaian request, token input/output Gemini, error 429, dan pesan WA keluar per model.',
+    columns: [
+      { name: 'date_wita', purpose: 'Tanggal pemakaian (WITA)', example: '2026-11-28' },
+      { name: 'model_name', purpose: 'Nama model Gemini yang dipakai', example: 'gemini-2.5-flash' },
+      { name: 'requests_total', purpose: 'Total permintaan ke Gemini API', example: '14' },
+      { name: 'requests_success', purpose: 'Permintaan berhasil (HTTP 200)', example: '14' },
+      { name: 'requests_429', purpose: 'Permintaan terkena batas kuota (HTTP 429)', example: '0' },
+      { name: 'requests_error', purpose: 'Permintaan gagal lainnya', example: '0' },
+      { name: 'input_tokens', purpose: 'Total token input (prompt + konteks dokumen)', example: '42150' },
+      { name: 'output_tokens', purpose: 'Total token output (jawaban AI)', example: '6840' },
+      { name: 'total_tokens', purpose: 'Total keseluruhan token harian', example: '48990' },
+      { name: 'wa_messages_sent', purpose: 'Total pesan WhatsApp terkirim via MiPOS', example: '12' },
+      { name: 'last_updated_wita', purpose: 'Waktu pembaruan terakhir (WITA)', example: '2026-11-28 16:45:10 WITA' },
     ],
   },
 ];

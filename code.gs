@@ -33,6 +33,7 @@ var SHEET_NAMES = {
   CHAT_LOGS: 'ChatLogs',
   RATE_LIMIT: 'RateLimit',
   SETTINGS: 'Settings',
+  QUOTA_USAGE: 'QuotaUsage',
 };
 
 var SHEET_SCHEMAS = {
@@ -90,6 +91,19 @@ var SHEET_SCHEMAS = {
     'setting_value',
     'description',
     'updated_at_wita',
+  ],
+  QuotaUsage: [
+    'date_wita',
+    'model_name',
+    'requests_total',
+    'requests_success',
+    'requests_429',
+    'requests_error',
+    'input_tokens',
+    'output_tokens',
+    'total_tokens',
+    'wa_messages_sent',
+    'last_updated_wita',
   ],
 };
 
@@ -168,6 +182,41 @@ var DEFAULT_SETTINGS = [
     key: 'site_favicon_data',
     value: '',
     description: 'Data PNG base64 favicon kustom portal web (misal: Logo Wahdah Islamiyah).',
+  },
+  {
+    key: 'admin_group_name',
+    value: '',
+    description: 'Nama Grup WhatsApp Admin untuk menerima laporan & update sisa kuota bot.',
+  },
+  {
+    key: 'admin_group_id',
+    value: '',
+    description: 'ID Grup WhatsApp Admin (format 120363xxxx@g.us) tujuan notifikasi update kuota.',
+  },
+  {
+    key: 'quota_daily_limit_requests',
+    value: '250',
+    description: 'Target batas pemantauan kuota request Gemini harian (RPD).',
+  },
+  {
+    key: 'quota_daily_limit_tokens',
+    value: '250000',
+    description: 'Target batas pemantauan kuota token Gemini harian.',
+  },
+  {
+    key: 'quota_notify_enabled',
+    value: 'true',
+    description: 'Aktifkan pengiriman notifikasi update sisa kuota ke Grup WA Admin (true/false).',
+  },
+  {
+    key: 'quota_notify_mode',
+    value: 'every_interaction',
+    description: 'Frekuensi notifikasi kuota ke Grup Admin: every_interaction, every_5_requests, atau threshold_only.',
+  },
+  {
+    key: 'last_webhook_info',
+    value: '',
+    description: 'Catatan diagnostik otomatis webhook MiPOS terakhir yang diterima server GAS (tanpa data rahasia).',
   },
 ];
 
@@ -465,6 +514,8 @@ function isAdminAction_(action) {
     saveSettings: 1,
     resetRateLimit: 1,
     testQuery: 1,
+    sendQuotaAlertNow: 1,
+    testAdminGroupMessage: 1,
   };
   return Boolean(allowed[String(action || '')]);
 }
@@ -516,30 +567,98 @@ function constantTimeEqual_(a, b) {
  */
 
 function handleMiposWebhook_(payload, queryParams, startMs) {
-  if (!verifyWebhookSecret_(payload, queryParams)) {
-    return jsonResponse_({ ok: false, error: 'Webhook secret tidak valid.' });
-  }
-
   var ss = getSpreadsheet_();
   ensureAllSheets_(ss);
   var settings = getSettingsMap_(ss);
 
+  var payloadKeys =
+    payload && typeof payload === 'object'
+      ? Object.keys(payload)
+          .filter(function (k) {
+            return !/secret|token|api_?key|password/i.test(k);
+          })
+          .join(', ')
+      : '';
+
   var msg = normalizeMiposMessage_(payload);
 
-  // Abaikan pesan dari bot sendiri atau pesan kosong
-  if (msg.fromMe || !msg.text) {
+  if (!verifyWebhookSecret_(payload, queryParams)) {
+    recordLastWebhookInfo_(ss, {
+      timestamp_wita: formatWita_(new Date()),
+      status: 'REJECTED_SECRET',
+      reason: 'Parameter ?secret=... tidak cocok dengan WEBHOOK_SECRET di Script Properties.',
+      chat_type: msg.isGroup ? 'group' : 'private',
+      sender_id: msg.senderId,
+      sender_name: msg.senderName,
+      group_id: msg.groupId,
+      group_name: msg.groupName,
+      from_me: msg.fromMe,
+      text_preview: msg.text.slice(0, 120),
+      payload_keys: payloadKeys,
+    });
+    return jsonResponse_({ ok: false, error: 'Webhook secret tidak valid.' });
+  }
+
+  // Cegah infinite loop: abaikan pesan dari bot sendiri atau pesan laporan sistem
+  if (
+    msg.fromMe ||
+    !msg.text ||
+    msg.text.indexOf('*Update Kuota DUWD Tanya Bot*') !== -1 ||
+    msg.text.indexOf('*Sumber Referensi:*') !== -1
+  ) {
+    recordLastWebhookInfo_(ss, {
+      timestamp_wita: formatWita_(new Date()),
+      status: 'IGNORED',
+      reason: msg.fromMe
+        ? 'Diabaikan karena pesan berasal dari nomor bot sendiri (fromMe=true).'
+        : 'Diabaikan karena teks pesan kosong atau pesan balasan sistem.',
+      chat_type: msg.isGroup ? 'group' : 'private',
+      sender_id: msg.senderId,
+      sender_name: msg.senderName,
+      group_id: msg.groupId,
+      group_name: msg.groupName,
+      from_me: msg.fromMe,
+      text_preview: msg.text.slice(0, 120),
+      payload_keys: payloadKeys,
+    });
     return jsonResponse_({ ok: true, ignored: true, reason: 'fromMe atau pesan kosong' });
   }
 
-  // Cek kata kode pemicu (default: duwd-tanya)
+  // Cek kata kode pemicu (default: duwd-tanya, case-insensitive, boleh di awal/tengah/akhir pesan)
   var trigger = (settings.trigger_keyword || 'duwd-tanya').trim();
   var extracted = extractTriggeredQuestion_(msg.text, trigger);
   if (!extracted.matched) {
+    recordLastWebhookInfo_(ss, {
+      timestamp_wita: formatWita_(new Date()),
+      status: 'IGNORED_NO_TRIGGER',
+      reason: 'Pesan tidak mengandung kata kode "' + trigger + '".',
+      chat_type: msg.isGroup ? 'group' : 'private',
+      sender_id: msg.senderId,
+      sender_name: msg.senderName,
+      group_id: msg.groupId,
+      group_name: msg.groupName,
+      from_me: msg.fromMe,
+      text_preview: msg.text.slice(0, 120),
+      payload_keys: payloadKeys,
+    });
     return jsonResponse_({ ok: true, ignored: true, reason: 'tidak memuat pemicu ' + trigger });
   }
 
   // Cek apakah bot aktif
   if (String(settings.bot_active || 'true').toLowerCase() !== 'true') {
+    recordLastWebhookInfo_(ss, {
+      timestamp_wita: formatWita_(new Date()),
+      status: 'IGNORED_BOT_OFF',
+      reason: 'Status bot sedang Nonaktif di menu Pengaturan.',
+      chat_type: msg.isGroup ? 'group' : 'private',
+      sender_id: msg.senderId,
+      sender_name: msg.senderName,
+      group_id: msg.groupId,
+      group_name: msg.groupName,
+      from_me: msg.fromMe,
+      text_preview: msg.text.slice(0, 120),
+      payload_keys: payloadKeys,
+    });
     return jsonResponse_({ ok: true, ignored: true, reason: 'bot sedang nonaktif' });
   }
 
@@ -548,13 +667,32 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
   // Jika pengguna hanya mengetik "duwd-tanya" tanpa pertanyaan
   if (!extracted.question) {
     var helpReply =
-      'Halo! Untuk bertanya berdasarkan dokumen resmi DUWD, silakan ketik:\n\n' +
-      '*' + trigger + ' [pertanyaan Anda]*\n\n' +
+      'Halo! Untuk bertanya berdasarkan dokumen resmi DUWD, cukup sertakan kata *' +
+      trigger +
+      '* (huruf besar/kecil bebas, boleh di awal, tengah, atau akhir pesan).\n\n' +
       'Contoh:\n' +
       '• ' + trigger + ' Apa isi Pasal 12 tentang pembinaan wilayah?\n' +
-      '• ' + trigger + ' Jelaskan keterkaitan makna penguatan kelembagaan dengan rekomendasi program tahun berjalan.';
-    sendMiposMessage_(settings, targetDestination, helpReply, msg.isGroup);
-    return jsonResponse_({ ok: true, replied: 'help' });
+      '• Tolong jelaskan program prioritas 2027 ' + trigger;
+    var helpSend = sendMiposMessage_(settings, targetDestination, helpReply, msg.isGroup);
+    if (helpSend.ok) {
+      recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
+    }
+    recordLastWebhookInfo_(ss, {
+      timestamp_wita: formatWita_(new Date()),
+      status: helpSend.ok ? 'REPLIED_HELP' : 'SEND_ERROR',
+      reason: helpSend.ok ? 'Mengirim panduan penggunaan.' : helpSend.error,
+      chat_type: msg.isGroup ? 'group' : 'private',
+      sender_id: msg.senderId,
+      sender_name: msg.senderName,
+      group_id: msg.groupId,
+      group_name: msg.groupName,
+      from_me: msg.fromMe,
+      text_preview: msg.text.slice(0, 120),
+      payload_keys: payloadKeys,
+      send_ok: helpSend.ok,
+      send_error: helpSend.error,
+    });
+    return jsonResponse_({ ok: helpSend.ok, replied: 'help', error: helpSend.error });
   }
 
   // Cek Rate Limiter per pengirim atau grup
@@ -566,6 +704,9 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       settings.rate_limit_message ||
       'Mohon maaf, permintaan Anda terlalu cepat. Silakan tunggu beberapa menit sebelum bertanya kembali.';
     var rlSend = sendMiposMessage_(settings, targetDestination, waitMsg, msg.isGroup);
+    if (rlSend.ok) {
+      recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
+    }
     logChatInteraction_(ss, {
       chat_type: msg.isGroup ? 'group' : 'private',
       sender_id: msg.senderId,
@@ -579,6 +720,21 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       response_ms: Date.now() - startMs,
       error_detail: rlSend.ok ? rateCheck.reason : rlSend.error,
     });
+    recordLastWebhookInfo_(ss, {
+      timestamp_wita: formatWita_(new Date()),
+      status: 'RATE_LIMITED',
+      reason: rlSend.ok ? rateCheck.reason : rlSend.error,
+      chat_type: msg.isGroup ? 'group' : 'private',
+      sender_id: msg.senderId,
+      sender_name: msg.senderName,
+      group_id: msg.groupId,
+      group_name: msg.groupName,
+      from_me: msg.fromMe,
+      text_preview: msg.text.slice(0, 120),
+      payload_keys: payloadKeys,
+      send_ok: rlSend.ok,
+      send_error: rlSend.error,
+    });
     return jsonResponse_({ ok: true, status: 'RATE_LIMITED', reason: rateCheck.reason });
   }
 
@@ -587,6 +743,9 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
 
   // Kirim balasan ke WhatsApp via MiPOS
   var sendResult = sendMiposMessage_(settings, targetDestination, aiResult.answer, msg.isGroup);
+  if (sendResult.ok) {
+    recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
+  }
 
   // Catat log ke tab ChatLogs (WITA)
   logChatInteraction_(ss, {
@@ -603,6 +762,31 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
     error_detail: sendResult.ok ? '' : sendResult.error,
   });
 
+  recordLastWebhookInfo_(ss, {
+    timestamp_wita: formatWita_(new Date()),
+    status: sendResult.ok ? aiResult.status : 'SEND_ERROR',
+    reason: sendResult.ok ? 'Balasan berhasil dikirim via MiPOS.' : sendResult.error,
+    chat_type: msg.isGroup ? 'group' : 'private',
+    sender_id: msg.senderId,
+    sender_name: msg.senderName,
+    group_id: msg.groupId,
+    group_name: msg.groupName,
+    from_me: msg.fromMe,
+    text_preview: msg.text.slice(0, 120),
+    payload_keys: payloadKeys,
+    send_ok: sendResult.ok,
+    send_error: sendResult.error,
+  });
+
+  // Kirim notifikasi update sisa kuota ke Grup WA Admin (bila diaktifkan)
+  try {
+    var contextOrigin =
+      (msg.isGroup ? 'Grup: ' + (msg.groupName || msg.groupId) : 'Japri') +
+      ' — ' +
+      (msg.senderName || msg.senderId);
+    maybeNotifyAdminGroupQuota_(ss, settings, contextOrigin);
+  } catch (notifyErr) {}
+
   return jsonResponse_({
     ok: sendResult.ok,
     status: sendResult.ok ? aiResult.status : 'ERROR',
@@ -611,58 +795,106 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
   });
 }
 
+function recordLastWebhookInfo_(ss, infoObj) {
+  try {
+    saveSettingsMap_(ss, {
+      last_webhook_info: JSON.stringify(infoObj),
+    });
+  } catch (e) {}
+}
+
 /**
- * Menormalkan berbagai variasi struktur JSON Webhook MiPOS / ReChat.
+ * Menormalkan berbagai variasi struktur JSON Webhook MiPOS / ReChat / Baileys.
  */
 function normalizeMiposMessage_(payload) {
-  var data = payload.data && typeof payload.data === 'object' ? payload.data : payload;
+  var root = payload && typeof payload === 'object' ? payload : {};
+  var data = root.data && typeof root.data === 'object' ? root.data : root;
 
-  var text =
-    data.message ||
-    data.text ||
-    data.body ||
-    data.pesan ||
-    (data.messageData && data.messageData.text) ||
-    (payload.message && typeof payload.message === 'string' ? payload.message : '') ||
-    '';
+  // Dukungan format Baileys messages array (messages[0])
+  if (Array.isArray(data.messages) && data.messages[0]) {
+    data = data.messages[0];
+  } else if (Array.isArray(root.messages) && root.messages[0]) {
+    data = root.messages[0];
+  }
 
-  var senderRaw =
-    data.sender ||
-    data.from ||
-    data.phone ||
-    data.number ||
-    data.participant ||
-    payload.sender ||
-    payload.from ||
-    '';
+  var keyObj = data.key && typeof data.key === 'object' ? data.key : {};
+  var baileysMsg = data.message && typeof data.message === 'object' ? data.message : null;
 
-  var groupRaw =
-    data.group_id ||
-    data.groupId ||
-    data.chat_id ||
-    data.chatId ||
-    data.remoteJid ||
-    payload.group_id ||
-    payload.groupId ||
-    '';
+  var text = '';
+  if (typeof data.message === 'string') {
+    text = data.message;
+  } else if (baileysMsg) {
+    text =
+      baileysMsg.conversation ||
+      (baileysMsg.extendedTextMessage && baileysMsg.extendedTextMessage.text) ||
+      (baileysMsg.imageMessage && baileysMsg.imageMessage.caption) ||
+      (baileysMsg.videoMessage && baileysMsg.videoMessage.caption) ||
+      (baileysMsg.documentMessage && baileysMsg.documentMessage.caption) ||
+      (baileysMsg.buttonsResponseMessage && baileysMsg.buttonsResponseMessage.selectedDisplayText) ||
+      '';
+  }
+  if (!text) {
+    text =
+      data.text ||
+      data.body ||
+      data.pesan ||
+      data.content ||
+      (data.messageData && data.messageData.text) ||
+      (typeof root.message === 'string' ? root.message : '') ||
+      (typeof root.text === 'string' ? root.text : '') ||
+      (typeof root.pesan === 'string' ? root.pesan : '') ||
+      '';
+  }
 
-  var senderStr = String(senderRaw || '').trim();
-  var groupStr = String(groupRaw || '').trim();
+  var remoteJid = String(
+    keyObj.remoteJid ||
+      data.remoteJid ||
+      data.chat_id ||
+      data.chatId ||
+      data.group_id ||
+      data.groupId ||
+      root.group_id ||
+      root.groupId ||
+      root.chat_id ||
+      ''
+  ).trim();
+
+  var senderRaw = String(
+    keyObj.participant ||
+      data.participant ||
+      data.sender ||
+      data.from ||
+      data.phone ||
+      data.number ||
+      data.pengirim ||
+      root.sender ||
+      root.from ||
+      root.phone ||
+      remoteJid ||
+      ''
+  ).trim();
 
   var isGroup =
-    Boolean(data.isGroup || data.is_group || payload.isGroup || payload.is_group) ||
-    groupStr.indexOf('@g.us') !== -1 ||
-    senderStr.indexOf('@g.us') !== -1;
+    Boolean(data.isGroup || data.is_group || root.isGroup || root.is_group) ||
+    remoteJid.indexOf('@g.us') !== -1 ||
+    senderRaw.indexOf('@g.us') !== -1;
 
   var finalGroupId = isGroup
-    ? groupStr.indexOf('@g.us') !== -1
-      ? groupStr
-      : senderStr.indexOf('@g.us') !== -1
-      ? senderStr
-      : groupStr || senderStr
+    ? remoteJid.indexOf('@g.us') !== -1
+      ? remoteJid
+      : senderRaw.indexOf('@g.us') !== -1
+      ? senderRaw
+      : remoteJid || senderRaw
     : '';
 
-  var finalSenderId = senderStr.replace(/@s\.whatsapp\.net$/i, '').replace(/@c\.us$/i, '');
+  var finalSenderId = senderRaw
+    .replace(/@s\.whatsapp\.net$/i, '')
+    .replace(/@c\.us$/i, '')
+    .replace(/@lid$/i, '');
+
+  if (!finalSenderId && remoteJid && !isGroup) {
+    finalSenderId = remoteJid.replace(/@s\.whatsapp\.net$/i, '').replace(/@c\.us$/i, '');
+  }
 
   var senderName = String(
     data.senderName ||
@@ -670,16 +902,27 @@ function normalizeMiposMessage_(payload) {
       data.pushName ||
       data.push_name ||
       data.name ||
-      payload.senderName ||
+      data.nama ||
+      root.senderName ||
+      root.pushName ||
+      root.name ||
       finalSenderId ||
       'Pengguna WhatsApp'
   ).trim();
 
   var groupName = String(
-    data.groupName || data.group_name || data.subject || payload.groupName || ''
+    data.groupName ||
+      data.group_name ||
+      data.subject ||
+      data.groupSubject ||
+      root.groupName ||
+      root.group_name ||
+      ''
   ).trim();
 
-  var fromMe = Boolean(data.fromMe || data.from_me || payload.fromMe || payload.from_me);
+  var fromMe = Boolean(
+    keyObj.fromMe || data.fromMe || data.from_me || root.fromMe || root.from_me
+  );
 
   return {
     text: String(text || '').trim(),
@@ -693,19 +936,34 @@ function normalizeMiposMessage_(payload) {
 }
 
 /**
- * Mendeteksi kata pemicu "duwd-tanya" (case-insensitive) baik di awal pesan
- * maupun di dalam teks (mendukung prefix opsional / atau !).
+ * Mendeteksi kata pemicu "duwd-tanya" (bebas huruf besar/kecil, boleh di awal, tengah,
+ * atau akhir pesan), lalu menghapus kata pemicu tersebut sambil mempertahankan seluruh
+ * teks pertanyaan sebelum dan sesudahnya.
  */
 function extractTriggeredQuestion_(messageText, triggerKeyword) {
-  var escaped = triggerKeyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  var regex = new RegExp('(?:^|\\s)[\\/!]?' + escaped + '(?:[:\\-\\s,]+([\\s\\S]*)|$)', 'i');
-  var match = messageText.match(regex);
-  if (!match) {
+  var raw = String(messageText || '').trim();
+  var kw = String(triggerKeyword || 'duwd-tanya').trim();
+  if (!raw || !kw) {
     return { matched: false, question: '' };
   }
+
+  var escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Deteksi fleksibel (huruf besar/kecil bebas, opsional / atau ! di depan, di awal/tengah/akhir pesan)
+  var detectRegex = new RegExp('[\\/!]?' + escaped, 'i');
+  if (!detectRegex.test(raw)) {
+    return { matched: false, question: '' };
+  }
+
+  var stripRegex = new RegExp('[\\/!]?' + escaped + '[:\\-,]*', 'gi');
+  var cleanedQuestion = raw
+    .replace(stripRegex, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s,.:;\-]+/, '')
+    .trim();
+
   return {
     matched: true,
-    question: String(match[1] || '').trim(),
+    question: cleanedQuestion,
   };
 }
 
@@ -843,12 +1101,37 @@ function sendMiposMessage_(settings, target, messageText, isGroup) {
     });
 
     var code = resp.getResponseCode();
+    var rawText = resp.getContentText() || '';
     if (code >= 200 && code < 300) {
+      // Beberapa gateway MiPOS/MPWA/Baileys mengembalikan HTTP 200 tetapi status: false di dalam JSON
+      try {
+        var jsonResp = JSON.parse(rawText);
+        if (
+          jsonResp &&
+          (jsonResp.status === false ||
+            jsonResp.success === false ||
+            jsonResp.ok === false ||
+            String(jsonResp.status || '').toLowerCase() === 'error' ||
+            String(jsonResp.status || '').toLowerCase() === 'failed')
+        ) {
+          var errMsg =
+            jsonResp.message ||
+            jsonResp.msg ||
+            jsonResp.error ||
+            rawText.slice(0, 260);
+          return {
+            ok: false,
+            error: 'MiPOS menolak pengiriman: ' + String(errMsg),
+          };
+        }
+      } catch (parseErr) {
+        // Respons non-JSON tapi HTTP 2xx tetap dianggap berhasil
+      }
       return { ok: true, error: '' };
     }
     return {
       ok: false,
-      error: 'MiPOS HTTP ' + code + ': ' + resp.getContentText().slice(0, 300),
+      error: 'MiPOS HTTP ' + code + ': ' + rawText.slice(0, 300),
     };
   } catch (err) {
     return { ok: false, error: String(err) };
@@ -1187,6 +1470,56 @@ function handleAdminAction_(payload, queryParams) {
     });
   }
 
+  if (action === 'sendQuotaAlertNow') {
+    var settingsNow = getSettingsMap_(ss);
+    var alertRes = sendQuotaUpdateToAdminGroup_(ss, settingsNow, 'Laporan Manual Portal Web');
+    if (!alertRes.ok) {
+      throw new Error(alertRes.error);
+    }
+    return jsonResponse_({
+      ok: true,
+      data: {
+        sent: true,
+        target: alertRes.target,
+        detail: 'Laporan update sisa kuota berhasil dikirim ke Grup WA Admin.',
+      },
+      dashboard: buildDashboardPayload_(ss),
+    });
+  }
+
+  if (action === 'testAdminGroupMessage') {
+    var settingsTest = getSettingsMap_(ss);
+    var groupId = String(settingsTest.admin_group_id || '').trim();
+    var groupName = String(settingsTest.admin_group_name || 'Grup WA Admin DUWD').trim();
+    if (!groupId) {
+      throw new Error(
+        'ID Grup WA Admin belum diisi pada menu Pengaturan. Masukkan ID Grup (format 120363...@g.us) lalu simpan terlebih dahulu.'
+      );
+    }
+    var customMsg = String(payload.message || '').trim();
+    var textToSend =
+      customMsg ||
+      '*Tes Koneksi DUWD Tanya Bot*\n' +
+        'Grup Admin: ' +
+        groupName +
+        '\nWaktu: ' +
+        formatWita_(new Date()) +
+        '\n\nKoneksi pengiriman pesan WhatsApp dari Google Apps Script ke MiPOS berhasil aktif.';
+    var sendTest = sendMiposMessage_(settingsTest, groupId, textToSend, groupId.indexOf('@g.us') !== -1);
+    if (!sendTest.ok) {
+      throw new Error('Gagal mengirim tes ke MiPOS: ' + sendTest.error);
+    }
+    recordWaSentQuota_(ss, settingsTest.gemini_model || 'gemini-2.5-flash', 1);
+    return jsonResponse_({
+      ok: true,
+      data: {
+        sent: true,
+        target: groupId,
+        detail: 'Pesan tes berhasil dikirim ke ' + groupName + ' (' + groupId + ').',
+      },
+    });
+  }
+
   throw new Error('Aksi tidak dikenali: ' + action);
 }
 
@@ -1196,6 +1529,7 @@ function buildDashboardPayload_(ss) {
   var chunks = readSheetObjects_(ss.getSheetByName(SHEET_NAMES.INDEX));
   var logs = readSheetObjects_(ss.getSheetByName(SHEET_NAMES.CHAT_LOGS));
   var rateLimits = readSheetObjects_(ss.getSheetByName(SHEET_NAMES.RATE_LIMIT));
+  var quotaData = buildQuotaSummaryAndHistory_(ss, settings);
 
   var activeDocs = docs.filter(function (d) {
     return String(d.status || '').toUpperCase() === 'ACTIVE';
@@ -1236,6 +1570,13 @@ function buildDashboardPayload_(ss) {
     return r;
   });
 
+  var lastWebhook = null;
+  if (settings.last_webhook_info) {
+    try {
+      lastWebhook = JSON.parse(settings.last_webhook_info);
+    } catch (e) {}
+  }
+
   return {
     summary: {
       totalDocuments: docs.length,
@@ -1262,6 +1603,9 @@ function buildDashboardPayload_(ss) {
     logs: cleanLogs,
     rateLimits: cleanRateLimits,
     settings: settings,
+    quotaSummary: quotaData.summary,
+    quotaHistory: quotaData.history,
+    lastWebhook: lastWebhook,
   };
 }
 
@@ -2113,6 +2457,15 @@ function executeGeminiRequest_(modelName, payloadObj) {
 
       if (code >= 200 && code < 300) {
         var parsed = JSON.parse(body);
+        var usage = parsed && parsed.usageMetadata ? parsed.usageMetadata : {};
+        var promptTok = Number(usage.promptTokenCount) || 0;
+        var outputTok = Number(usage.candidatesTokenCount) || 0;
+        var totalTok = Number(usage.totalTokenCount) || promptTok + outputTok;
+
+        try {
+          recordQuotaUsage_(currentModel, 'success', promptTok, outputTok, totalTok);
+        } catch (qErr) {}
+
         var text =
           parsed &&
           parsed.candidates &&
@@ -2131,6 +2484,10 @@ function executeGeminiRequest_(modelName, payloadObj) {
         }
         return text;
       }
+
+      try {
+        recordQuotaUsage_(currentModel, code === 429 ? '429' : 'error', 0, 0, 0);
+      } catch (qErr2) {}
 
       lastErr = 'Gemini API (' + currentModel + ') HTTP ' + code + ': ' + body.slice(0, 320);
 
@@ -2153,6 +2510,344 @@ function executeGeminiRequest_(modelName, payloadObj) {
     'Kuota Gemini API pada kunci Anda sedang habis atau dibatasi (HTTP 429). Silakan tunggu 1 menit, pilih model gemini-2.5-flash di Pengaturan, atau periksa kuota di https://ai.dev/rate-limit. Detail: ' +
       lastErr
   );
+}
+
+/**
+ * ============================================================================
+ * 8B. PELACAKAN KUOTA API (QuotaUsage) & NOTIFIKASI GRUP WA ADMIN
+ * ============================================================================
+ */
+
+function formatDateWita_(dateObj) {
+  return Utilities.formatDate(dateObj || new Date(), TIMEZONE_WITA, 'yyyy-MM-dd');
+}
+
+/**
+ * Mencatat pemakaian kuota Gemini API harian per model ke tab QuotaUsage (header dinamis).
+ */
+function recordQuotaUsage_(modelName, outcome, inputTokens, outputTokens, totalTokens) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var ss = getSpreadsheet_();
+    var sheet = ensureSheetHeaders_(ss, SHEET_NAMES.QUOTA_USAGE, SHEET_SCHEMAS.QuotaUsage);
+    var rows = readSheetObjects_(sheet);
+    var today = formatDateWita_(new Date());
+    var nowWita = formatWita_(new Date());
+    var cleanModel = String(modelName || 'gemini-2.5-flash').trim();
+
+    var found = null;
+    for (var i = rows.length - 1; i >= 0; i--) {
+      if (
+        String(rows[i].date_wita || '').trim() === today &&
+        String(rows[i].model_name || '').trim() === cleanModel
+      ) {
+        found = rows[i];
+        break;
+      }
+    }
+
+    var incSuccess = outcome === 'success' ? 1 : 0;
+    var inc429 = outcome === '429' ? 1 : 0;
+    var incError = outcome === 'error' ? 1 : 0;
+    var inTok = Number(inputTokens) || 0;
+    var outTok = Number(outputTokens) || 0;
+    var totTok = Number(totalTokens) || inTok + outTok;
+
+    if (!found) {
+      appendRowByHeader_(sheet, {
+        date_wita: today,
+        model_name: cleanModel,
+        requests_total: 1,
+        requests_success: incSuccess,
+        requests_429: inc429,
+        requests_error: incError,
+        input_tokens: inTok,
+        output_tokens: outTok,
+        total_tokens: totTok,
+        wa_messages_sent: 0,
+        last_updated_wita: nowWita,
+      });
+    } else {
+      updateRowByHeader_(sheet, found._rowNumber, {
+        requests_total: (Number(found.requests_total) || 0) + 1,
+        requests_success: (Number(found.requests_success) || 0) + incSuccess,
+        requests_429: (Number(found.requests_429) || 0) + inc429,
+        requests_error: (Number(found.requests_error) || 0) + incError,
+        input_tokens: (Number(found.input_tokens) || 0) + inTok,
+        output_tokens: (Number(found.output_tokens) || 0) + outTok,
+        total_tokens: (Number(found.total_tokens) || 0) + totTok,
+        last_updated_wita: nowWita,
+      });
+    }
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Mencatat jumlah pesan WhatsApp keluar yang berhasil dikirim via MiPOS.
+ */
+function recordWaSentQuota_(ss, modelName, count) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var sheet = ensureSheetHeaders_(ss, SHEET_NAMES.QUOTA_USAGE, SHEET_SCHEMAS.QuotaUsage);
+    var rows = readSheetObjects_(sheet);
+    var today = formatDateWita_(new Date());
+    var nowWita = formatWita_(new Date());
+    var cleanModel = resolveActiveGeminiModel_(modelName || 'gemini-2.5-flash');
+    var delta = Math.max(1, Number(count) || 1);
+
+    var found = null;
+    for (var i = rows.length - 1; i >= 0; i--) {
+      if (
+        String(rows[i].date_wita || '').trim() === today &&
+        String(rows[i].model_name || '').trim() === cleanModel
+      ) {
+        found = rows[i];
+        break;
+      }
+    }
+
+    if (!found) {
+      appendRowByHeader_(sheet, {
+        date_wita: today,
+        model_name: cleanModel,
+        requests_total: 0,
+        requests_success: 0,
+        requests_429: 0,
+        requests_error: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        wa_messages_sent: delta,
+        last_updated_wita: nowWita,
+      });
+    } else {
+      updateRowByHeader_(sheet, found._rowNumber, {
+        wa_messages_sent: (Number(found.wa_messages_sent) || 0) + delta,
+        last_updated_wita: nowWita,
+      });
+    }
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Menyusun ringkasan kuota harian & riwayat lengkap per model untuk dashboard frontend.
+ */
+function buildQuotaSummaryAndHistory_(ss, settings) {
+  var sheet = ensureSheetHeaders_(ss, SHEET_NAMES.QUOTA_USAGE, SHEET_SCHEMAS.QuotaUsage);
+  var rows = readSheetObjects_(sheet);
+  var today = formatDateWita_(new Date());
+
+  var dailyReqLimit = Math.max(1, parseInt(settings.quota_daily_limit_requests || '250', 10) || 250);
+  var dailyTokLimit = Math.max(
+    1000,
+    parseInt(settings.quota_daily_limit_tokens || '250000', 10) || 250000
+  );
+
+  var todayReqTotal = 0;
+  var todayReqSuccess = 0;
+  var todayReq429 = 0;
+  var todayReqError = 0;
+  var todayInTok = 0;
+  var todayOutTok = 0;
+  var todayTotTok = 0;
+  var todayWaSent = 0;
+  var allTimeReq = 0;
+  var allTimeTok = 0;
+
+  var cleanHistory = rows
+    .map(function (r) {
+      var rec = {
+        date_wita: String(r.date_wita || '').trim(),
+        model_name: String(r.model_name || '').trim(),
+        requests_total: Number(r.requests_total) || 0,
+        requests_success: Number(r.requests_success) || 0,
+        requests_429: Number(r.requests_429) || 0,
+        requests_error: Number(r.requests_error) || 0,
+        input_tokens: Number(r.input_tokens) || 0,
+        output_tokens: Number(r.output_tokens) || 0,
+        total_tokens: Number(r.total_tokens) || 0,
+        wa_messages_sent: Number(r.wa_messages_sent) || 0,
+        last_updated_wita: String(r.last_updated_wita || '').trim(),
+      };
+
+      allTimeReq += rec.requests_total;
+      allTimeTok += rec.total_tokens;
+
+      if (rec.date_wita === today) {
+        todayReqTotal += rec.requests_total;
+        todayReqSuccess += rec.requests_success;
+        todayReq429 += rec.requests_429;
+        todayReqError += rec.requests_error;
+        todayInTok += rec.input_tokens;
+        todayOutTok += rec.output_tokens;
+        todayTotTok += rec.total_tokens;
+        todayWaSent += rec.wa_messages_sent;
+      }
+
+      return rec;
+    })
+    .reverse()
+    .slice(0, 90);
+
+  var remainingReq = Math.max(0, dailyReqLimit - todayReqTotal);
+  var remainingTok = Math.max(0, dailyTokLimit - todayTotTok);
+  var reqPct = Math.min(100, Math.round((todayReqTotal / dailyReqLimit) * 100));
+  var tokPct = Math.min(100, Math.round((todayTotTok / dailyTokLimit) * 100));
+
+  return {
+    summary: {
+      todayWita: today,
+      dailyRequestLimit: dailyReqLimit,
+      dailyTokenLimit: dailyTokLimit,
+      todayRequestsTotal: todayReqTotal,
+      todayRequestsSuccess: todayReqSuccess,
+      todayRequests429: todayReq429,
+      todayRequestsError: todayReqError,
+      todayRemainingRequests: remainingReq,
+      todayRequestUsagePct: reqPct,
+      todayInputTokens: todayInTok,
+      todayOutputTokens: todayOutTok,
+      todayTotalTokens: todayTotTok,
+      todayRemainingTokens: remainingTok,
+      todayTokenUsagePct: tokPct,
+      todayWaSent: todayWaSent,
+      allTimeRequests: allTimeReq,
+      allTimeTokens: allTimeTok,
+      adminGroupName: String(settings.admin_group_name || '').trim(),
+      adminGroupId: String(settings.admin_group_id || '').trim(),
+      quotaNotifyEnabled: String(settings.quota_notify_enabled || 'true').toLowerCase() === 'true',
+      quotaNotifyMode: String(settings.quota_notify_mode || 'every_interaction').trim(),
+    },
+    history: cleanHistory,
+  };
+}
+
+function formatNumberId_(num) {
+  return String(Math.round(Number(num) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+function formatQuotaReportText_(summary, settings, contextLabel) {
+  var groupLabel = summary.adminGroupName ? ' (' + summary.adminGroupName + ')' : '';
+  var statusAlert =
+    summary.todayRequests429 > 0 || summary.todayRequestUsagePct >= 80
+      ? '⚠️ Perhatian: Penggunaan kuota tinggi atau terdeteksi batas 429.'
+      : '✅ Status kuota masih aman.';
+
+  var lines = [
+    '*Update Kuota DUWD Tanya Bot*' + groupLabel,
+    'Tanggal: ' + summary.todayWita + ' (' + formatWita_(new Date()) + ')',
+    'Model Aktif: `' + (settings.gemini_model || 'gemini-2.5-flash') + '`',
+    '',
+    '*Pemakaian Request Hari Ini:*',
+    '• Terpakai: *' +
+      formatNumberId_(summary.todayRequestsTotal) +
+      ' / ' +
+      formatNumberId_(summary.dailyRequestLimit) +
+      '* (' +
+      summary.todayRequestUsagePct +
+      '%)',
+    '• Sisa Kuota Request: *' + formatNumberId_(summary.todayRemainingRequests) + ' req*',
+    '• Berhasil: ' +
+      formatNumberId_(summary.todayRequestsSuccess) +
+      ' | Kena Limit 429: ' +
+      formatNumberId_(summary.todayRequests429) +
+      ' | Error: ' +
+      formatNumberId_(summary.todayRequestsError),
+    '',
+    '*Pemakaian Token Gemini Hari Ini:*',
+    '• Input: ' + formatNumberId_(summary.todayInputTokens) + ' token',
+    '• Output: ' + formatNumberId_(summary.todayOutputTokens) + ' token',
+    '• Total: *' +
+      formatNumberId_(summary.todayTotalTokens) +
+      ' / ' +
+      formatNumberId_(summary.dailyTokenLimit) +
+      '* (' +
+      summary.todayTokenUsagePct +
+      '%)',
+    '• Sisa Estimasi Token: *' + formatNumberId_(summary.todayRemainingTokens) + ' token*',
+    '• Pesan WA Terkirim Hari Ini: ' + formatNumberId_(summary.todayWaSent) + ' pesan',
+    '',
+    statusAlert,
+  ];
+
+  if (contextLabel) {
+    lines.push('Pemicu Update: ' + contextLabel);
+  }
+  lines.push('Detail kuota resmi Google: https://ai.dev/rate-limit');
+  return lines.join('\n');
+}
+
+function sendQuotaUpdateToAdminGroup_(ss, settings, contextLabel) {
+  var groupId = String(settings.admin_group_id || '').trim();
+  if (!groupId) {
+    return {
+      ok: false,
+      target: '',
+      error: 'ID Grup WA Admin belum diisi di menu Pengaturan.',
+    };
+  }
+
+  var quotaData = buildQuotaSummaryAndHistory_(ss, settings);
+  var reportText = formatQuotaReportText_(quotaData.summary, settings, contextLabel);
+  var isGroup = groupId.indexOf('@g.us') !== -1 || groupId.indexOf('-') !== -1;
+  var sendRes = sendMiposMessage_(settings, groupId, reportText, isGroup);
+
+  if (sendRes.ok) {
+    try {
+      recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
+    } catch (e) {}
+  }
+
+  return {
+    ok: sendRes.ok,
+    target: groupId,
+    error: sendRes.error || '',
+  };
+}
+
+function maybeNotifyAdminGroupQuota_(ss, settings, contextLabel) {
+  var enabled = String(settings.quota_notify_enabled || 'true').toLowerCase() === 'true';
+  var groupId = String(settings.admin_group_id || '').trim();
+  if (!enabled || !groupId) return;
+
+  var mode = String(settings.quota_notify_mode || 'every_interaction').trim();
+  var quotaData = buildQuotaSummaryAndHistory_(ss, settings);
+  var s = quotaData.summary;
+
+  var shouldSend = false;
+  if (mode === 'every_interaction') {
+    shouldSend = true;
+  } else if (mode === 'every_5_requests') {
+    shouldSend =
+      s.todayRequestsTotal > 0 &&
+      (s.todayRequestsTotal % 5 === 0 || s.todayRequests429 > 0 || s.todayRequestUsagePct >= 80);
+  } else if (mode === 'threshold_only') {
+    shouldSend =
+      s.todayRequestUsagePct >= 75 || s.todayTokenUsagePct >= 75 || s.todayRequests429 > 0;
+  } else {
+    shouldSend = true;
+  }
+
+  if (shouldSend) {
+    sendQuotaUpdateToAdminGroup_(ss, settings, contextLabel);
+  }
+}
+
+/**
+ * Fungsi publik opsional yang bisa dijadwalkan melalui Triggers (Pemicu) Google Apps Script
+ * setiap hari (misal pukul 21.00 WITA) untuk mengirim rekap kuota harian ke Grup WA Admin.
+ */
+function sendDailyQuotaSummaryToAdminGroup() {
+  var ss = getSpreadsheet_();
+  ensureAllSheets_(ss);
+  var settings = getSettingsMap_(ss);
+  return sendQuotaUpdateToAdminGroup_(ss, settings, 'Rekap Harian Terjadwal');
 }
 
 /**

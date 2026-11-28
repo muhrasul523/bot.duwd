@@ -1,4 +1,4 @@
-export type AppTab = 'overview' | 'documents' | 'tester' | 'logs' | 'settings';
+export type AppTab = 'overview' | 'documents' | 'tester' | 'quota' | 'logs' | 'settings';
 
 export type DocumentStatus = 'ACTIVE' | 'INACTIVE';
 
@@ -43,6 +43,60 @@ export interface RateLimitRecord {
   blocked_count: number;
 }
 
+export interface QuotaUsageRecord {
+  date_wita: string;
+  model_name: string;
+  requests_total: number;
+  requests_success: number;
+  requests_429: number;
+  requests_error: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  wa_messages_sent: number;
+  last_updated_wita: string;
+}
+
+export interface QuotaSummary {
+  todayWita: string;
+  dailyRequestLimit: number;
+  dailyTokenLimit: number;
+  todayRequestsTotal: number;
+  todayRequestsSuccess: number;
+  todayRequests429: number;
+  todayRequestsError: number;
+  todayRemainingRequests: number;
+  todayRequestUsagePct: number;
+  todayInputTokens: number;
+  todayOutputTokens: number;
+  todayTotalTokens: number;
+  todayRemainingTokens: number;
+  todayTokenUsagePct: number;
+  todayWaSent: number;
+  allTimeRequests: number;
+  allTimeTokens: number;
+  adminGroupName: string;
+  adminGroupId: string;
+  quotaNotifyEnabled: boolean;
+  quotaNotifyMode: string;
+}
+
+export interface LastWebhookDiagnostic {
+  timestamp_wita: string;
+  status: string;
+  reason: string;
+  chat_type: string;
+  sender_id: string;
+  sender_name: string;
+  group_id: string;
+  group_name: string;
+  from_me: boolean;
+  text_preview: string;
+  payload_keys: string;
+  send_ok?: boolean;
+  send_error?: string;
+}
+
 export interface BotSettings {
   trigger_keyword: string;
   drive_folder_id: string;
@@ -59,6 +113,12 @@ export interface BotSettings {
   mipos_device_id: string;
   system_instruction_extra: string;
   site_favicon_data?: string;
+  admin_group_name?: string;
+  admin_group_id?: string;
+  quota_daily_limit_requests?: string;
+  quota_daily_limit_tokens?: string;
+  quota_notify_enabled?: string;
+  quota_notify_mode?: string;
 }
 
 export interface DashboardSummary {
@@ -85,6 +145,9 @@ export interface DashboardPayload {
   logs: ChatLogRecord[];
   rateLimits: RateLimitRecord[];
   settings: BotSettings;
+  quotaSummary?: QuotaSummary;
+  quotaHistory?: QuotaUsageRecord[];
+  lastWebhook?: LastWebhookDiagnostic | null;
 }
 
 export interface UploadProgressState {

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   FileText,
+  Gauge,
   History,
+  KeyRound,
   LayoutDashboard,
   MessageSquareText,
   Settings2,
@@ -12,6 +14,7 @@ import { BotTesterTab } from './components/BotTesterTab';
 import { DocumentsTab } from './components/DocumentsTab';
 import { LogsTab } from './components/LogsTab';
 import { OverviewTab } from './components/OverviewTab';
+import { QuotaTab } from './components/QuotaTab';
 import { SettingsDeployTab } from './components/SettingsDeployTab';
 import {
   applyDocumentFavicon,
@@ -28,6 +31,7 @@ const NAV_ITEMS: { id: AppTab; label: string; shortLabel: string; icon: typeof L
     { id: 'overview', label: 'Ringkasan', shortLabel: 'Ringkasan', icon: LayoutDashboard },
     { id: 'documents', label: 'Dokumen', shortLabel: 'Dokumen', icon: FileText },
     { id: 'tester', label: 'Uji Bot', shortLabel: 'Uji Bot', icon: MessageSquareText },
+    { id: 'quota', label: 'Kuota', shortLabel: 'Kuota', icon: Gauge },
     { id: 'logs', label: 'Riwayat', shortLabel: 'Riwayat', icon: History },
     { id: 'settings', label: 'Pengaturan', shortLabel: 'Atur', icon: Settings2 },
   ];
@@ -42,6 +46,10 @@ export default function App() {
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
+  const [quickToken, setQuickToken] = useState('');
+  const [prefillAdminGroup, setPrefillAdminGroup] = useState<{ id: string; name?: string } | null>(
+    null
+  );
 
   useEffect(() => {
     const cached = loadSavedFavicon();
@@ -135,6 +143,25 @@ export default function App() {
     }
   }, [connection.adminToken, connection.connected, connection.webAppUrl, notify]);
 
+  const handleQuickReconnect = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!connection.webAppUrl || !quickToken.trim()) return;
+      await handleConnect(connection.webAppUrl, quickToken);
+      setQuickToken('');
+    },
+    [connection.webAppUrl, handleConnect, quickToken]
+  );
+
+  const handleUseDetectedGroupId = useCallback((groupId: string, groupName?: string) => {
+    setPrefillAdminGroup({ id: groupId, name: groupName });
+    setActiveTab('settings');
+  }, []);
+
+  const handleClearPrefillAdminGroup = useCallback(() => {
+    setPrefillAdminGroup(null);
+  }, []);
+
   return (
     <div className="min-h-dvh flex flex-col">
       {/* Top Navigation Bar: Strict 3-Zone Contract on Desktop, Compact 52px on Mobile */}
@@ -189,6 +216,52 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 pb-24 md:pb-12">
+        {/* Quick-Reconnect Bar: muncul bila URL GAS tersimpan & sesi terkunci setelah refresh */}
+        {!connection.connected && connection.webAppUrl && activeTab !== 'settings' && (
+          <form
+            onSubmit={handleQuickReconnect}
+            autoComplete="on"
+            className="mb-6 ios-surface rounded-2xl px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <input
+              type="text"
+              name="username"
+              value="admin-duwd-tanya-bot"
+              readOnly
+              autoComplete="username"
+              tabIndex={-1}
+              aria-hidden="true"
+              className="sr-only"
+            />
+            <div className="flex items-center gap-2.5 min-w-0">
+              <KeyRound className="w-4 h-4 text-[#0071E3] shrink-0" />
+              <p className="text-xs text-slate-700 leading-snug">
+                <span className="font-semibold text-slate-900">Sesi aman terkunci</span> · Masukkan
+                Admin Token (atau isi otomatis dari browser) untuk menyambung ulang.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <input
+                type="password"
+                name="password"
+                autoComplete="current-password"
+                required
+                value={quickToken}
+                onChange={(e) => setQuickToken(e.target.value)}
+                placeholder="ADMIN_TOKEN"
+                className="w-44 sm:w-52 min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+              />
+              <button
+                type="submit"
+                disabled={loading}
+                className="inline-flex items-center justify-center min-h-[38px] px-4 py-1.5 rounded-xl bg-[#0071E3] text-white text-xs font-semibold hover:bg-[#0062C4] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+              >
+                {loading ? 'Menyambung...' : 'Hubungkan'}
+              </button>
+            </div>
+          </form>
+        )}
+
         {activeTab === 'overview' && (
           <OverviewTab
             connection={connection}
@@ -219,6 +292,19 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'quota' && (
+          <QuotaTab
+            connection={connection}
+            dashboard={dashboard}
+            loading={loading}
+            onRefresh={handleRefresh}
+            onDashboardUpdate={setDashboard}
+            onNotify={notify}
+            onNavigate={setActiveTab}
+            onUseDetectedGroupId={handleUseDetectedGroupId}
+          />
+        )}
+
         {activeTab === 'logs' && (
           <LogsTab
             connection={connection}
@@ -236,6 +322,8 @@ export default function App() {
             connection={connection}
             dashboard={dashboard}
             connecting={loading}
+            prefillAdminGroup={prefillAdminGroup}
+            onClearPrefillAdminGroup={handleClearPrefillAdminGroup}
             onConnect={handleConnect}
             onDisconnect={handleDisconnect}
             onDashboardUpdate={setDashboard}
@@ -248,7 +336,7 @@ export default function App() {
       <footer className="hidden md:block border-t border-slate-200/70 py-5">
         <div className="max-w-7xl mx-auto px-6 lg:px-8 flex items-center justify-between text-xs text-slate-500">
           <span>Departemen Urusan Wilayah dan Daerah (DUWD) · DUWD Tanya Bot</span>
-          <span>duwd.web.id · Backend Google Apps Script &amp; Google Sheets</span>
+          <span>bot.duwd.web.id · Backend Google Apps Script &amp; Google Sheets</span>
         </div>
       </footer>
 
@@ -257,7 +345,7 @@ export default function App() {
         aria-label="Navigasi seluler"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 ios-glass-bar border-t border-slate-200/85 pb-safe"
       >
-        <div className="grid grid-cols-5 items-center h-[60px]">
+        <div className="grid grid-cols-6 items-center h-[60px]">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;

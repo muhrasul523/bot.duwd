@@ -395,6 +395,38 @@ export async function runBotTestQuery(
   return res.data;
 }
 
+export async function sendQuotaAlertToAdminGroup(
+  webAppUrl: string,
+  adminToken: string
+): Promise<{ sent: boolean; target: string; detail: string; dashboard?: DashboardPayload }> {
+  const res = await postGasAction<{ sent: boolean; target: string; detail: string }>(
+    webAppUrl,
+    adminToken,
+    'sendQuotaAlertNow'
+  );
+  if (!res.data) {
+    throw new Error('Tidak ada respons pengiriman laporan kuota.');
+  }
+  return { ...res.data, dashboard: res.dashboard };
+}
+
+export async function sendTestAdminGroupMessage(
+  webAppUrl: string,
+  adminToken: string,
+  customMessage?: string
+): Promise<{ sent: boolean; target: string; detail: string }> {
+  const res = await postGasAction<{ sent: boolean; target: string; detail: string }>(
+    webAppUrl,
+    adminToken,
+    'testAdminGroupMessage',
+    { message: customMessage || '' }
+  );
+  if (!res.data) {
+    throw new Error('Tidak ada respons tes pengiriman WhatsApp.');
+  }
+  return res.data;
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
