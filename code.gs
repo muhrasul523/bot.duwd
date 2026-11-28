@@ -606,6 +606,16 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
     return jsonResponse_({ ok: false, error: 'Webhook secret tidak valid.' });
   }
 
+  var eventName = String(payload.event || payload.eventName || '').toLowerCase().trim();
+  if (
+    eventName &&
+    /(?:ack|receipt|status|presence|connection|typing|sent|outbound|messages\.update|message\.update)/i.test(
+      eventName
+    )
+  ) {
+    return jsonResponse_({ ok: true, ignored: true, reason: 'event non-pesan-masuk: ' + eventName });
+  }
+
   // Cegah infinite loop: abaikan pesan dari bot sendiri atau pesan laporan sistem
   if (
     msg.fromMe ||
@@ -670,6 +680,17 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
   }
 
   var targetDestination = msg.isGroup ? msg.groupId : msg.senderId;
+
+  // ANTI-DOUBEL & ANTI-SPAM RETRY: Klaim pesan secara atomik SEBELUM memanggil AI / mengirim WA
+  var dedupCheck = claimWebhookMessageOnce_(msg, targetDestination);
+  if (!dedupCheck.allowed) {
+    return jsonResponse_({
+      ok: true,
+      ignored: true,
+      duplicate: true,
+      reason: dedupCheck.reason,
+    });
+  }
 
   // Jika pengguna hanya mengetik "duwd-tanya" tanpa pertanyaan
   if (!extracted.question) {
@@ -969,7 +990,22 @@ function normalizeMiposMessage_(payload) {
     keyObj.fromMe || data.fromMe || data.from_me || root.fromMe || root.from_me
   );
 
+  var messageId = String(
+    keyObj.id ||
+      data.id ||
+      data.messageId ||
+      data.message_id ||
+      data.msgId ||
+      data.msg_id ||
+      data.wamid ||
+      root.messageId ||
+      root.message_id ||
+      root.id ||
+      ''
+  ).trim();
+
   return {
+    messageId: messageId,
     text: String(text || '').trim(),
     senderId: finalSenderId,
     senderName: senderName,
@@ -978,6 +1014,72 @@ function normalizeMiposMessage_(payload) {
     isGroup: isGroup,
     fromMe: fromMe,
   };
+}
+
+/**
+ * Menghasilkan hash singkat deterministik (SHA-256 hex 24 karakter) untuk kunci CacheService.
+ */
+function shortHash_(str) {
+  var bytes = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    String(str || ''),
+    Utilities.Charset.UTF_8
+  );
+  var hex = '';
+  for (var i = 0; i < bytes.length; i++) {
+    var v = (bytes[i] + 256) % 256;
+    hex += (v < 16 ? '0' : '') + v.toString(16);
+  }
+  return hex.slice(0, 24);
+}
+
+/**
+ * Penjaga anti-doubel & anti-retry webhook secara atomik (LockService + CacheService).
+ * Mencegah 1 pertanyaan dibalas lebih dari 1 kali saat MiPOS melakukan retry timeout
+ * atau mengirim event ganda.
+ */
+function claimWebhookMessageOnce_(msg, targetDestination) {
+  var lock = LockService.getScriptLock();
+  var gotLock = lock.tryLock(8000);
+  if (!gotLock) {
+    // Jika eksekusi lain sedang mengunci lebih lama, tetap cek cache tanpa menumpuk
+    return { allowed: false, reason: 'Permintaan serupa sedang diproses secara bersamaan.' };
+  }
+  try {
+    var cache = CacheService.getScriptCache();
+
+    // 1. Cek berdasarkan messageId unik dari MiPOS/Baileys (TTL 10 menit)
+    if (msg.messageId) {
+      var idKey = 'wh_mid_' + shortHash_(msg.messageId);
+      if (cache.get(idKey)) {
+        return {
+          allowed: false,
+          reason: 'Duplikat webhook: messageId ' + msg.messageId + ' sudah diproses.',
+        };
+      }
+      cache.put(idKey, '1', 600);
+    }
+
+    // 2. Cek berdasarkan sidik jari (tujuan + pengirim + teks pesan) selama 90 detik
+    var fpRaw =
+      String(targetDestination || '') +
+      '|' +
+      String(msg.senderId || '') +
+      '|' +
+      normalizeText_(msg.text || '');
+    var fpKey = 'wh_fp_' + shortHash_(fpRaw);
+    if (cache.get(fpKey)) {
+      return {
+        allowed: false,
+        reason: 'Duplikat pesan identik dalam 90 detik (retry MiPOS diabaikan).',
+      };
+    }
+    cache.put(fpKey, '1', 90);
+
+    return { allowed: true, reason: '' };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /**
@@ -1138,6 +1240,17 @@ function sendMiposMessage_(settings, target, messageText, isGroup) {
     bodyObj.sender = deviceId;
   }
 
+  // Penjaga lapisan akhir: cegah pengiriman ulang isi pesan yang persis sama ke tujuan sama dalam 30 detik
+  var outDedupKey = 'wa_out_' + shortHash_(String(target || '') + '|' + String(messageText || ''));
+  var outCache = null;
+  try {
+    outCache = CacheService.getScriptCache();
+    if (outCache.get(outDedupKey)) {
+      return { ok: true, error: '', skippedDuplicate: true };
+    }
+    outCache.put(outDedupKey, '1', 30);
+  } catch (cacheErr) {}
+
   try {
     var resp = UrlFetchApp.fetch(endpoint, {
       method: 'post',
@@ -1164,6 +1277,11 @@ function sendMiposMessage_(settings, target, messageText, isGroup) {
             String(jsonResp.status || '').toLowerCase() === 'error' ||
             String(jsonResp.status || '').toLowerCase() === 'failed')
         ) {
+          if (outCache) {
+            try {
+              outCache.remove(outDedupKey);
+            } catch (e) {}
+          }
           var errMsg =
             jsonResp.message ||
             jsonResp.msg ||
@@ -1179,11 +1297,21 @@ function sendMiposMessage_(settings, target, messageText, isGroup) {
       }
       return { ok: true, error: '' };
     }
+    if (outCache) {
+      try {
+        outCache.remove(outDedupKey);
+      } catch (e) {}
+    }
     return {
       ok: false,
       error: 'MiPOS HTTP ' + code + ': ' + rawText.slice(0, 300),
     };
   } catch (err) {
+    if (outCache) {
+      try {
+        outCache.remove(outDedupKey);
+      } catch (e) {}
+    }
     return { ok: false, error: String(err) };
   }
 }
@@ -1272,7 +1400,8 @@ function answerFromKnowledgeBase_(ss, question, settings) {
     '5. WAJIB SITASI SUMBER: Setiap informasi penting wajib disertai rujukan dokumen, dan di bagian paling bawah jawaban WAJIB mencantumkan bagian:',
     '   *Sumber Referensi:*',
     '   - [Nama Dokumen] — [Halaman/Slide/Sheet/Bagian]',
-    '6. FORMAT WHATSAPP: Gunakan bahasa Indonesia formal yang jelas, terstruktur rapi, memakai *tebal* secukupnya untuk judul/poin penting, tanpa markdown heading (#) berlebihan.',
+    '6. PANJANG JAWABAN ADAPTIF SESUAI KONTEKS: Tidak semua pesan harus dijawab panjang. Jika pertanyaan bersifat singkat, langsung, atau menanyakan fakta spesifik (seperti jumlah, jadwal, nama, atau definisi singkat), jawab secara RINGKAS, padat, dan langsung ke inti (1-4 kalimat atau poin singkat). Hanya berikan penjelasan panjang dan terperinci jika pertanyaan memang memerlukan uraian mendalam, daftar lengkap, perbandingan, bunyi pasal utuh, atau analisis lintas dokumen.',
+    '7. FORMAT WHATSAPP & EMOTICON NATURAL: Gunakan bahasa Indonesia yang jelas, sopan, dan rapi dengan *tebal* secukupnya untuk poin penting, tanpa markdown heading (#) berlebihan. Emoticon/emoji TIDAK wajib dipakai di setiap pesan — prioritaskan teks bersih tanpa emoticon, dan hanya gunakan sesekali secara wajar bila benar-benar relevan (jangan berlebihan).',
   ];
   if (extraInstruction) {
     systemPrompt.push('');
@@ -1286,7 +1415,7 @@ function answerFromKnowledgeBase_(ss, question, settings) {
     'SUMBER DOKUMEN RESMI DUWD:\n' +
     contextBlocks +
     '\n\n' +
-    'Susun jawaban yang akurat, analitis sesuai kebutuhan pertanyaan, 100% setia pada sumber di atas, dan sertakan *Sumber Referensi:* di akhir jawaban.';
+    'Susun jawaban yang akurat, proporsional (ringkas bila pertanyaannya sederhana, detail bila memang dibutuhkan), natural tanpa emoticon berlebihan, 100% setia pada sumber di atas, dan sertakan *Sumber Referensi:* di akhir jawaban.';
 
   var modelName = (settings.gemini_model || 'gemini-2.5-flash').trim();
   var answerText = callGeminiText_(modelName, systemPrompt.join('\n'), userPrompt);
@@ -2844,8 +2973,8 @@ function formatQuotaReportText_(summary, settings, contextLabel) {
   var groupLabel = summary.adminGroupName ? ' (' + summary.adminGroupName + ')' : '';
   var statusAlert =
     summary.todayRequests429 > 0 || summary.todayRequestUsagePct >= 80
-      ? '⚠️ Perhatian: Penggunaan kuota tinggi atau terdeteksi batas 429.'
-      : '✅ Status kuota masih aman.';
+      ? 'Status: Perhatian — penggunaan kuota tinggi atau terdeteksi batas 429.'
+      : 'Status: Aman.';
 
   var lines = [
     '*Update Kuota DUWD Tanya Bot*' + groupLabel,
