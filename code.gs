@@ -41,6 +41,7 @@ var SHEET_SCHEMAS = {
   Documents: [
     'doc_id',
     'file_name',
+    'citation_title',
     'file_type',
     'source_mode',
     'drive_file_id',
@@ -56,6 +57,7 @@ var SHEET_SCHEMAS = {
     'chunk_id',
     'doc_id',
     'file_name',
+    'citation_title',
     'location_label',
     'chunk_order',
     'content_text',
@@ -220,12 +222,12 @@ var DEFAULT_SETTINGS = [
   {
     key: 'quota_daily_limit_requests',
     value: '250',
-    description: 'Target batas pemantauan kuota request harian (RPD).',
+    description: 'Target batas pemantauan kuota request harian PER API Key (otomatis dikalikan jumlah API Key aktif).',
   },
   {
     key: 'quota_daily_limit_tokens',
     value: '250000',
-    description: 'Target batas pemantauan kuota token harian.',
+    description: 'Target batas pemantauan kuota token harian PER API Key (otomatis dikalikan jumlah API Key aktif).',
   },
   {
     key: 'quota_notify_enabled',
@@ -251,6 +253,11 @@ var DEFAULT_SETTINGS = [
     key: 'quota_exhausted_message',
     value: 'Mohon maaf, layanan DUWD - WA BOT sedang beristirahat sementara karena batas harian telah tercapai. Silakan coba kembali mulai {reset_wita}.',
     description: 'Pesan balasan sopan saat kuota harian habis ({reset_wita} otomatis diganti hari & jam WITA).',
+  },
+  {
+    key: 'access_restriction_enabled',
+    value: 'true',
+    description: 'Aktifkan pembatasan peran Admin & Publik (true) atau buka akses penuh untuk umum tanpa batasan (false).',
   },
   {
     key: 'super_admin_numbers',
@@ -632,7 +639,9 @@ function isAdminAction_(action) {
     initSheets: 1,
     uploadDocument: 1,
     linkGoogleSheet: 1,
+    linkExternalSource: 1,
     syncGoogleSheet: 1,
+    updateDocument: 1,
     toggleDocumentStatus: 1,
     deleteDocument: 1,
     saveSettings: 1,
@@ -778,7 +787,10 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
     !msg.text ||
     msg.text.indexOf('*Update Kuota DUWD') !== -1 ||
     msg.text.indexOf('*PERINGATAN KUOTA DUWD') !== -1 ||
-    msg.text.indexOf('*Sumber Referensi:*') !== -1
+    msg.text.indexOf('*PERINGATAN POOL API KEY') !== -1 ||
+    msg.text.indexOf('*PERPINDAHAN OTOMATIS API KEY') !== -1 ||
+    msg.text.indexOf('*Sumber Referensi:*') !== -1 ||
+    msg.text.indexOf('*Sumber:*') !== -1
   ) {
     return jsonResponse_({ ok: true, ignored: true, reason: 'fromMe atau pesan sistem' });
   }
@@ -1078,7 +1090,7 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       send_error: sendResult.error,
     });
 
-    // 6E. Notifikasi update kuota & peringatan kuota menipis ke Grup WA Admin
+    // 6E. Notifikasi update kuota & rincian pemakaian token pesan terakhir ke Grup WA Admin
     try {
       var contextOrigin =
         (msg.isGroup ? 'Grup: ' + (msg.groupName || msg.groupId) : 'Japri') +
@@ -1087,7 +1099,21 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
         ' (' +
         policy.label +
         ')';
-      maybeNotifyAdminGroupQuota_(ss, settings, contextOrigin);
+      var lastTxUsage = aiResult.usage
+        ? {
+            trigger: contextOrigin,
+            inputTokens: aiResult.usage.inputTokens || 0,
+            outputTokens: aiResult.usage.outputTokens || 0,
+            totalTokens: aiResult.usage.totalTokens || 0,
+            model: aiResult.usage.model || settings.gemini_model || '',
+            keyLabel: aiResult.usage.keyLabel || '',
+            timestampWita: formatWita_(new Date()),
+          }
+        : null;
+      if (lastTxUsage) {
+        saveLastUsageTx_(lastTxUsage);
+      }
+      maybeNotifyAdminGroupQuota_(ss, settings, contextOrigin, lastTxUsage);
     } catch (notifyErr) {}
 
     return jsonResponse_({
@@ -1510,6 +1536,25 @@ function loadAdminNumberMap_(settings) {
 }
 
 function resolveSenderAccessPolicy_(ss, senderId, settings) {
+  var restrictionEnabled =
+    String(settings.access_restriction_enabled || 'true').toLowerCase() !== 'false';
+  var fullChunks = Math.max(4, Math.min(35, parseInt(settings.max_context_chunks || '18', 10) || 18));
+
+  // Jika tombol pembatasan peran dinonaktifkan, semua penanya mendapat akses penuh tanpa batasan
+  if (!restrictionEnabled) {
+    return {
+      role: 'OPEN_FULL',
+      label: 'Umum (Tanpa Batasan)',
+      bypassRateLimit: true,
+      maxWords: 0,
+      maxOutputTokens: 2560,
+      maxChunks: fullChunks,
+      maxReq: 9999,
+      windowMin: 1,
+      cooldownSec: 0,
+    };
+  }
+
   var normSender = normalizeWaNumber_(senderId);
   var superMap = parseWaNumberList_(settings.super_admin_numbers || '');
 
@@ -1519,8 +1564,8 @@ function resolveSenderAccessPolicy_(ss, senderId, settings) {
       label: 'Super Admin',
       bypassRateLimit: true,
       maxWords: 0,
-      maxOutputTokens: 2048,
-      maxChunks: Math.max(4, Math.min(35, parseInt(settings.max_context_chunks || '18', 10) || 18)),
+      maxOutputTokens: 2560,
+      maxChunks: fullChunks,
       maxReq: 9999,
       windowMin: 1,
       cooldownSec: 0,
@@ -1535,7 +1580,9 @@ function resolveSenderAccessPolicy_(ss, senderId, settings) {
       label: 'Admin DUWD',
       bypassRateLimit: false,
       maxWords: adminWords,
-      maxOutputTokens: Math.min(1400, Math.max(260, Math.round(adminWords * 3.8))),
+      // Berikan ruang token aman (>= 1536) agar kalimat tidak pernah terpotong di tengah kata;
+      // kepatuhan jumlah kata dijaga rapi lewat instruksi prompt.
+      maxOutputTokens: Math.min(2560, Math.max(1536, Math.round(adminWords * 5))),
       maxChunks: Math.max(4, Math.min(25, parseInt(settings.admin_max_chunks || '14', 10) || 14)),
       maxReq: Math.max(1, parseInt(settings.admin_max_requests || '15', 10) || 15),
       windowMin: Math.max(1, parseInt(settings.admin_window_minutes || '5', 10) || 5),
@@ -1549,7 +1596,8 @@ function resolveSenderAccessPolicy_(ss, senderId, settings) {
     label: 'Publik',
     bypassRateLimit: false,
     maxWords: pubWords,
-    maxOutputTokens: Math.min(700, Math.max(180, Math.round(pubWords * 3.8))),
+    // Ruang token aman (>= 1024) agar tidak terpotong di tengah kata pada Gemini 2.5/3 Flash
+    maxOutputTokens: Math.min(2048, Math.max(1024, Math.round(pubWords * 5))),
     maxChunks: Math.max(4, Math.min(18, parseInt(settings.public_max_chunks || '8', 10) || 8)),
     maxReq: Math.max(
       1,
@@ -1784,21 +1832,14 @@ function sendMiposMessage_(settings, target, messageText, isGroup) {
  */
 
 function formatCleanCitationLabel_(chunk, docMeta) {
-  var isSheetSource =
-    (docMeta &&
-      (docMeta.source_mode === 'google_sheet_link' ||
-        String(docMeta.file_type || '').toUpperCase() === 'GSHEET' ||
-        String(docMeta.file_type || '').toUpperCase() === 'XLSX' ||
-        String(docMeta.file_type || '').toUpperCase() === 'XLS' ||
-        String(docMeta.file_type || '').toUpperCase() === 'CSV')) ||
-    /^Sheet\s+"/i.test(String(chunk.location_label || ''));
-
-  if (isSheetSource) {
-    // Jangan tampilkan nama sub-sheet / nomor baris yang rancu; gunakan nama sumber umum
-    return chunk.file_name ? chunk.file_name + ' (Data Internal DUWD)' : 'Data Internal DUWD';
-  }
-  var loc = String(chunk.location_label || '').trim();
-  return loc ? chunk.file_name + ' — ' + loc : chunk.file_name;
+  // Cukup sebut Judul Sitasi atau Nama Dokumen yang rapi (tanpa nama sheet/baris yang rancu)
+  var label =
+    (docMeta && String(docMeta.citation_title || '').trim()) ||
+    String(chunk.citation_title || '').trim() ||
+    (docMeta && String(docMeta.file_name || '').trim()) ||
+    String(chunk.file_name || '').trim() ||
+    'Arsip Resmi DUWD';
+  return label;
 }
 
 /**
@@ -1872,6 +1913,7 @@ function answerFromKnowledgeBase_(ss, question, settings, policy) {
       citations: [],
       matchedChunks: 0,
       status: 'NOT_FOUND',
+      usage: null,
     };
   }
 
@@ -1887,8 +1929,24 @@ function answerFromKnowledgeBase_(ss, question, settings, policy) {
       citations: [],
       matchedChunks: 0,
       status: 'NOT_FOUND',
+      usage: null,
     };
   }
+
+  // Cek apakah kuota pool sedang menipis untuk mengaktifkan mode super-ringkas otomatis
+  var isLowQuotaMode = false;
+  try {
+    var poolNow = getApiKeyPoolState_(ss).summary;
+    var quotaNow = buildQuotaSummaryAndHistory_(ss, settings, poolNow).summary;
+    var lowThreshold = Math.max(50, Math.min(99, parseInt(settings.quota_low_threshold_pct || '80', 10) || 80));
+    if (
+      (poolNow.activeKeys > 1 && poolNow.readyKeys <= 1) ||
+      quotaNow.todayRequestUsagePct >= lowThreshold ||
+      quotaNow.todayTokenUsagePct >= lowThreshold
+    ) {
+      isLowQuotaMode = true;
+    }
+  } catch (qCheckErr) {}
 
   var contextBlocks = selectedChunks
     .map(function (c, idx) {
@@ -1898,41 +1956,48 @@ function answerFromKnowledgeBase_(ss, question, settings, policy) {
         '--- SUMBER #' +
         (idx + 1) +
         ' ---\n' +
-        'Label Sitasi Resmi: ' +
+        'Nama Sumber: ' +
         citationLabel +
         '\n' +
-        'Isi Teks:\n' +
+        'Isi:\n' +
         String(c.content_text || '').trim()
       );
     })
     .join('\n\n');
 
-  var wordLimitGuidance =
-    policy && policy.maxWords > 0
-      ? 'Batas ketat peran penanya (' +
-        policy.label +
-        '): usahakan jawaban maksimal sekitar ' +
-        policy.maxWords +
-        ' kata (sehemat mungkin namun tetap jelas dan tuntas).'
-      : 'Gunakan kata seminimal mungkin agar hemat kuota, langsung ke inti jawaban; hanya uraikan panjang jika pertanyaan memang meminta penjelasan rinci, daftar lengkap, atau bunyi pasal utuh.';
+  var wordLimitGuidance;
+  if (isLowQuotaMode) {
+    wordLimitGuidance =
+      'MODE SUPER HEMAT (KUOTA MENIPIS): Jawab sesingkat mungkin (langsung angka/fakta inti saja, tanpa kalimat pengantar atau penjelas panjang).' +
+      (policy && policy.maxWords > 0
+        ? ' Tetap patuhi batas peran ' + policy.label + ' maksimal ' + policy.maxWords + ' kata dengan kalimat utuh.'
+        : '');
+  } else if (policy && policy.maxWords > 0) {
+    wordLimitGuidance =
+      'BATAS PERAN (' +
+      policy.label +
+      '): Jawab sangat ringkas, langsung ke inti tanpa kata pengantar, maksimal sekitar ' +
+      policy.maxWords +
+      ' kata dan pastikan setiap kalimat selesai utuh (jangan terpotong).';
+  } else {
+    wordLimitGuidance =
+      'Jawab seminimal mungkin kata agar sangat hemat kuota, langsung ke inti tanpa kata pengantar/basa-basi (contoh: jika ditanya "Berapa jumlah program kerja di DUWD?", cukup jawab "Jumlah program kerja di DUWD adalah 37."). Hanya tampilkan daftar/rincian lengkap bila pertanyaan memang memintanya.';
+  }
 
   var extraInstruction = String(settings.system_instruction_extra || '').trim();
   var systemPrompt = [
     'Anda adalah "DUWD - WA BOT", asisten informasi resmi Departemen Urusan Wilayah dan Daerah (DUWD).',
     '',
     'ATURAN MUTLAK:',
-    '1. SUMBER TUNGGAL: Jawab HANYA berdasarkan teks "SUMBER RESMI DUWD" yang diberikan.',
-    '2. ANTI-HALUSINASI KETAT: Dilarang keras mengarang fakta, pasal, angka, tanggal, atau program di luar sumber.',
-    '3. GABUNGKAN LINTAS SUMBER: Jika pertanyaan relevan atau bersinggungan dengan 2 atau lebih sumber, gabungkan informasinya secara ringkas dan utuh.',
-    '4. JIKA TIDAK DITEMUKAN: Jawab tegas dengan kalimat berikut tanpa mengarang:',
-    '   "' + notFoundMsg + '"',
-    '5. HEMAT KATA & KUOTA: ' + wordLimitGuidance + ' Hilangkan basa-basi pembuka/penutup yang tidak perlu.',
-    '6. SITASI BERSIH: Di akhir jawaban cantumkan:',
-    '   *Sumber Referensi:*',
-    '   • [Gunakan persis "Label Sitasi Resmi" yang tertulis pada sumber]',
-    '   Untuk sumber tabel/spreadsheet JANGAN pernah menyebut nama tab/sheet atau nomor baris; cukup sebut nama sumber atau "Data Internal DUWD".',
-    '7. FORMAT WHATSAPP RAPI: Gunakan *teks* (1 bintang) untuk tebal, _teks_ untuk miring, dan simbol • untuk poin (DILARANG memakai **bintang ganda**, # heading, atau - / * sebagai bullet). Emoticon tidak wajib; prioritaskan teks bersih tanpa emoticon.',
-    '8. BAHASA ALAMI: Hindari istilah teknis yang tidak perlu dibaca pengguna (seperti aplikasi, database, sinkron, sistem, indeks, API).',
+    '1. SUMBER TUNGGAL: Jawab HANYA berdasarkan teks "SUMBER RESMI DUWD". Dilarang keras mengarang data di luar sumber.',
+    '2. GABUNGKAN LINTAS SUMBER: Jika relevan dengan 2+ sumber, gabungkan informasinya secara ringkas dan utuh.',
+    '3. JIKA TIDAK DITEMUKAN: Jawab tegas persis: "' + notFoundMsg + '"',
+    '4. SUPER HEMAT KATA & TANPA PENGANTAR: ' + wordLimitGuidance + ' Dilarang mengawali jawaban dengan "Berdasarkan data...", "Baik, berikut...", atau basa-basi lainnya—langsung jawab intinya.',
+    '5. SITASI RINGKAS: Di baris terakhir cukup tulis:',
+    '   *Sumber:*',
+    '   • [Tulis persis "Nama Sumber" yang dipakai; cukup 1 baris per dokumen, JANGAN pernah menyebut nomor baris, nama tab, atau nama sheet].',
+    '6. FORMAT WHATSAPP BERSIH: Gunakan *teks* (1 bintang) untuk tebal, _teks_ untuk miring, dan • untuk poin. DILARANG memakai **bintang ganda**, # heading, atau - / * sebagai bullet. Tanpa emoticon kecuali benar-benar perlu.',
+    '7. BAHASA ALAMI: Hindari istilah teknis (aplikasi, database, sinkron, sistem, indeks, API).',
   ];
   if (extraInstruction) {
     systemPrompt.push('');
@@ -1946,18 +2011,18 @@ function answerFromKnowledgeBase_(ss, question, settings, policy) {
     'SUMBER RESMI DUWD:\n' +
     contextBlocks +
     '\n\n' +
-    'Jawab sejelas dan sehemat kata mungkin berdasarkan sumber di atas, format rapi untuk WhatsApp, dan akhiri dengan *Sumber Referensi:*.';
+    'Langsung jawab inti pertanyaan sehemat kata mungkin tanpa kata pengantar, format rapi WhatsApp, dan akhiri dengan *Sumber:* (cukup nama sumber saja).';
 
   var modelName = (settings.gemini_model || 'gemini-2.5-flash').trim();
-  var maxOutTokens = policy && policy.maxOutputTokens ? policy.maxOutputTokens : 0;
-  var rawAnswerText = callGeminiText_(modelName, systemPrompt.join('\n'), userPrompt, maxOutTokens);
-  var answerText = sanitizeWhatsAppMarkdown_(rawAnswerText);
+  var maxOutTokens = policy && policy.maxOutputTokens ? policy.maxOutputTokens : 2048;
+  var geminiRes = callGeminiTextDetailed_(modelName, systemPrompt.join('\n'), userPrompt, maxOutTokens);
+  var answerText = sanitizeWhatsAppMarkdown_(geminiRes.text);
 
   var uniqueCitations = [];
   var seenCit = {};
   selectedChunks.forEach(function (c) {
     var label = formatCleanCitationLabel_(c, activeDocMap[String(c.doc_id)]);
-    if (!seenCit[label] && answerText.indexOf(c.file_name) !== -1) {
+    if (!seenCit[label] && answerText.toLowerCase().indexOf(label.toLowerCase()) !== -1) {
       seenCit[label] = true;
       uniqueCitations.push(label);
     }
@@ -1974,13 +2039,22 @@ function answerFromKnowledgeBase_(ss, question, settings, policy) {
 
   var isNotFound =
     answerText.toLowerCase().indexOf('tidak ditemukan dalam dokumen sumber') !== -1 ||
-    answerText.toLowerCase().indexOf('tidak terdapat dalam dokumen') !== -1;
+    answerText.toLowerCase().indexOf('tidak terdapat dalam dokumen') !== -1 ||
+    answerText.toLowerCase().indexOf('belum tersedia pada arsip resmi duwd') !== -1;
 
   return {
     answer: answerText,
     citations: isNotFound ? [] : uniqueCitations,
     matchedChunks: selectedChunks.length,
     status: isNotFound ? 'NOT_FOUND' : 'SENT',
+    usage: {
+      inputTokens: geminiRes.inputTokens,
+      outputTokens: geminiRes.outputTokens,
+      totalTokens: geminiRes.totalTokens,
+      model: geminiRes.model,
+      keyLabel: geminiRes.keyLabel,
+      keyMasked: geminiRes.keyMasked,
+    },
   };
 }
 
@@ -2117,14 +2191,19 @@ function handleAdminAction_(payload, queryParams) {
     return jsonResponse_({ ok: true, data: docRes, dashboard: buildDashboardPayload_(ss) });
   }
 
-  if (action === 'linkGoogleSheet') {
-    var linkRes = handleLinkGoogleSheet_(ss, payload);
+  if (action === 'linkGoogleSheet' || action === 'linkExternalSource') {
+    var linkRes = handleLinkExternalSource_(ss, payload);
     return jsonResponse_({ ok: true, data: linkRes, dashboard: buildDashboardPayload_(ss) });
   }
 
   if (action === 'syncGoogleSheet') {
     var syncRes = handleSyncGoogleSheet_(ss, payload.doc_id);
     return jsonResponse_({ ok: true, data: syncRes, dashboard: buildDashboardPayload_(ss) });
+  }
+
+  if (action === 'updateDocument') {
+    var updRes = handleUpdateDocument_(ss, payload);
+    return jsonResponse_({ ok: true, data: updRes, dashboard: buildDashboardPayload_(ss) });
   }
 
   if (action === 'toggleDocumentStatus') {
@@ -2268,7 +2347,8 @@ function buildDashboardPayload_(ss) {
   var chunks = readSheetObjects_(ss.getSheetByName(SHEET_NAMES.INDEX));
   var logs = readSheetObjects_(ss.getSheetByName(SHEET_NAMES.CHAT_LOGS));
   var rateLimits = readSheetObjects_(ss.getSheetByName(SHEET_NAMES.RATE_LIMIT));
-  var quotaData = buildQuotaSummaryAndHistory_(ss, settings);
+  var apiKeyPoolState = getApiKeyPoolState_(ss);
+  var quotaData = buildQuotaSummaryAndHistory_(ss, settings, apiKeyPoolState.summary);
 
   var activeDocs = docs.filter(function (d) {
     return String(d.status || '').toUpperCase() === 'ACTIVE';
@@ -2330,13 +2410,13 @@ function buildDashboardPayload_(ss) {
     } catch (e) {}
   }
 
-  var apiKeyPoolState = getApiKeyPoolState_(ss);
   var enrichedQuotaSummary = quotaData.summary;
   enrichedQuotaSummary.activeKeyLabel = apiKeyPoolState.summary.currentActiveKeyLabel;
   enrichedQuotaSummary.activeKeySlot = apiKeyPoolState.summary.currentActiveKeySlot;
   enrichedQuotaSummary.readyApiKeysCount = apiKeyPoolState.summary.readyKeys;
   enrichedQuotaSummary.activeApiKeysCount = apiKeyPoolState.summary.activeKeys;
   enrichedQuotaSummary.totalApiKeysCount = apiKeyPoolState.summary.totalKeys;
+  enrichedQuotaSummary.lastUsageTx = loadLastUsageTx_();
 
   return {
     summary: {
@@ -2430,6 +2510,23 @@ function saveSettingsMap_(ss, updates) {
  * ============================================================================
  */
 
+function sanitizeDriveFileName_(rawName, fallbackExt) {
+  var cleaned = String(rawName || '')
+    .replace(/[\\/:*?"<>|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) {
+    cleaned = 'Dokumen_DUWD';
+  }
+  if (fallbackExt) {
+    var lowerExt = '.' + String(fallbackExt).replace(/^\./, '').toLowerCase();
+    if (cleaned.toLowerCase().slice(-lowerExt.length) !== lowerExt) {
+      cleaned += lowerExt;
+    }
+  }
+  return cleaned;
+}
+
 function handleDocumentUpload_(ss, payload) {
   var settings = getSettingsMap_(ss);
   var folderId = extractDriveId_(payload.folderId || settings.drive_folder_id || settings.drive_folder_url);
@@ -2439,30 +2536,37 @@ function handleDocumentUpload_(ss, payload) {
     );
   }
 
-  var fileName = String(payload.fileName || '').trim();
+  var originalFileName = String(payload.originalFileName || payload.fileName || '').trim();
+  var customDocName = String(payload.documentName || payload.fileName || '').trim();
+  var citationTitle = String(payload.citationTitle || '').trim() || customDocName;
   var mimeType = String(payload.mimeType || 'application/octet-stream').trim();
   var base64Data = String(payload.base64Data || '').trim();
   var notes = String(payload.notes || '').trim();
   var uploadedBy = String(payload.uploadedBy || 'Admin DUWD').trim();
 
-  if (!fileName || !base64Data) {
-    throw new Error('Nama berkas atau konten berkas kosong.');
+  if (!customDocName || !base64Data) {
+    throw new Error('Nama dokumen dan berkas wajib diisi.');
+  }
+  if (!citationTitle) {
+    throw new Error('Judul sitasi / nama sumber wajib diisi.');
   }
 
-  // Simpan berkas asli ke folder Google Drive yang ditentukan
+  var ext = getFileExtension_(originalFileName || customDocName);
+  var driveSavedName = sanitizeDriveFileName_(customDocName, ext);
+
+  // Simpan berkas asli ke folder Google Drive sesuai Nama Dokumen yang diisi admin
   var folder = DriveApp.getFolderById(folderId);
   var bytes = Utilities.base64Decode(base64Data);
-  var blob = Utilities.newBlob(bytes, mimeType, fileName);
+  var blob = Utilities.newBlob(bytes, mimeType, driveSavedName);
   var savedFile = folder.createFile(blob);
 
-  var ext = getFileExtension_(fileName);
   var docId = 'DOC-' + Utilities.getUuid().slice(0, 8).toUpperCase();
   var nowWita = formatWita_(new Date());
 
   // Ekstraksi isi dokumen per halaman/slide/sheet/baris
   var extractedChunks;
   try {
-    extractedChunks = extractFileToChunks_(savedFile, bytes, mimeType, ext, fileName, settings);
+    extractedChunks = extractFileToChunks_(savedFile, bytes, mimeType, ext, driveSavedName, settings);
   } catch (extractErr) {
     // Hapus berkas sementara di Drive agar tidak menumpuk duplikat saat ekstraksi gagal
     try {
@@ -2487,7 +2591,8 @@ function handleDocumentUpload_(ss, payload) {
     return {
       chunk_id: docId + '-C' + (idx + 1),
       doc_id: docId,
-      file_name: fileName,
+      file_name: driveSavedName,
+      citation_title: citationTitle,
       location_label: String(ch.location || 'Bagian ' + (idx + 1)),
       chunk_order: idx + 1,
       content_text: cleanText.slice(0, 45000),
@@ -2502,7 +2607,8 @@ function handleDocumentUpload_(ss, payload) {
   var docsSheet = ensureSheetHeaders_(ss, SHEET_NAMES.DOCUMENTS, SHEET_SCHEMAS.Documents);
   var docRecord = {
     doc_id: docId,
-    file_name: fileName,
+    file_name: driveSavedName,
+    citation_title: citationTitle,
     file_type: ext.toUpperCase() || 'FILE',
     source_mode: 'drive_upload',
     drive_file_id: savedFile.getId(),
@@ -2931,20 +3037,199 @@ function chunkPlainText_(text, prefixLabel) {
  * ============================================================================
  */
 
-function handleLinkGoogleSheet_(ss, payload) {
-  var rawUrlOrId = String(payload.sheetUrlOrId || '').trim();
-  var sheetId = extractDriveId_(rawUrlOrId);
-  if (!sheetId) {
-    throw new Error('Tautan atau ID Google Sheets tidak valid.');
+function isSafePublicWebUrl_(urlStr) {
+  var s = String(urlStr || '').trim();
+  var match = s.match(/^https?:\/\/([^\/:?#]+)/i);
+  if (!match) return false;
+  var host = match[1].toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host === '0.0.0.0' || host === '::1') return false;
+  if (/\.local$|\.internal$|\.localhost$/i.test(host)) return false;
+  if (/^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(host)) return false;
+  return true;
+}
+
+function extractGoogleDocToChunks_(docId) {
+  var doc = DocumentApp.openById(docId);
+  var body = doc.getBody();
+  var numChildren = body.getNumChildren();
+  var parts = [];
+  for (var i = 0; i < numChildren; i++) {
+    var child = body.getChild(i);
+    var type = child.getType();
+    if (type === DocumentApp.ElementType.PARAGRAPH) {
+      var txt = child.asParagraph().getText().trim();
+      if (txt) parts.push(txt);
+    } else if (type === DocumentApp.ElementType.LIST_ITEM) {
+      var li = child.asListItem().getText().trim();
+      if (li) parts.push('• ' + li);
+    } else if (type === DocumentApp.ElementType.TABLE) {
+      parts.push(tableToText_(child.asTable()));
+    }
+  }
+  return {
+    title: doc.getName(),
+    url: doc.getUrl(),
+    chunks: chunkPlainText_(parts.join('\n'), 'Bagian Dokumen'),
+  };
+}
+
+function extractGoogleSlidesToChunks_(presId) {
+  var pres = SlidesApp.openById(presId);
+  var slides = pres.getSlides();
+  var chunks = [];
+  slides.forEach(function (slide, idx) {
+    var lines = [];
+    slide.getPageElements().forEach(function (el) {
+      var elType = el.getPageElementType();
+      if (elType === SlidesApp.PageElementType.SHAPE) {
+        var t = el.asShape().getText().asString().trim();
+        if (t) lines.push(t);
+      } else if (elType === SlidesApp.PageElementType.TABLE) {
+        var tbl = el.asTable();
+        for (var r = 0; r < tbl.getNumRows(); r++) {
+          var rowCells = [];
+          for (var c = 0; c < tbl.getNumColumns(); c++) {
+            rowCells.push(tbl.getCell(r, c).getText().asString().trim());
+          }
+          lines.push(rowCells.join(' | '));
+        }
+      }
+    });
+    if (lines.length > 0) {
+      chunks.push({ location: 'Slide ' + (idx + 1), text: lines.join('\n') });
+    }
+  });
+  return {
+    title: pres.getName(),
+    url: pres.getUrl(),
+    chunks: chunks,
+  };
+}
+
+function extractWebPageToChunks_(urlStr) {
+  if (!isSafePublicWebUrl_(urlStr)) {
+    throw new Error('Tautan web tidak valid atau tidak diizinkan. Gunakan URL publik berawalan https://.');
+  }
+  var resp = UrlFetchApp.fetch(urlStr, {
+    method: 'get',
+    followRedirects: true,
+    muteHttpExceptions: true,
+    headers: {
+      'User-Agent': 'DUWD-KnowledgeIndexer/1.0',
+    },
+  });
+  var code = resp.getResponseCode();
+  if (code < 200 || code >= 300) {
+    throw new Error('Gagal membuka tautan web (HTTP ' + code + '). Pastikan halaman dapat diakses publik.');
+  }
+  var html = resp.getContentText('UTF-8') || '';
+  var titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  var pageTitle = titleMatch
+    ? titleMatch[1].replace(/\s+/g, ' ').trim()
+    : urlStr;
+
+  // Bersihkan skrip, gaya, navigasi, dan tag HTML agar tersisa teks isi bersih
+  var cleaned = html
+    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, ' ')
+    .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, ' ')
+    .replace(/<noscript\b[^<]*(?:(?!<\/noscript>)<[^<]*)*<\/noscript>/gi, ' ')
+    .replace(/<svg\b[^<]*(?:(?!<\/svg>)<[^<]*)*<\/svg>/gi, ' ')
+    .replace(/<(?:br|\/p|\/div|\/li|\/tr|\/h[1-6])[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  if (!cleaned || cleaned.length < 30) {
+    throw new Error('Halaman web tidak memuat teks yang dapat dibaca (mungkin memerlukan login atau dirender penuh lewat JavaScript).');
   }
 
-  var targetSs = SpreadsheetApp.openById(sheetId);
-  var customTitle = String(payload.title || '').trim() || targetSs.getName();
+  return {
+    title: pageTitle,
+    url: urlStr,
+    chunks: chunkPlainText_(cleaned, 'Bagian Web'),
+  };
+}
+
+function detectExternalLinkKind_(rawUrlOrId) {
+  var s = String(rawUrlOrId || '').trim();
+  if (/docs\.google\.com\/spreadsheets\/d\//i.test(s)) {
+    return { kind: 'google_sheet_link', fileType: 'GSHEET', id: extractDriveId_(s) };
+  }
+  if (/docs\.google\.com\/document\/d\//i.test(s)) {
+    return { kind: 'google_docs_link', fileType: 'GDOCS', id: extractDriveId_(s) };
+  }
+  if (/docs\.google\.com\/presentation\/d\//i.test(s)) {
+    return { kind: 'google_slides_link', fileType: 'GSLIDES', id: extractDriveId_(s) };
+  }
+  if (/^https?:\/\//i.test(s)) {
+    return { kind: 'web_link', fileType: 'WEB', id: '' };
+  }
+  var bareId = extractDriveId_(s);
+  if (bareId) {
+    return { kind: 'google_sheet_link', fileType: 'GSHEET', id: bareId };
+  }
+  return { kind: '', fileType: '', id: '' };
+}
+
+function extractChunksForExternalLink_(linkKind, rawUrl, driveFileId) {
+  if (linkKind === 'google_sheet_link') {
+    var targetSs = SpreadsheetApp.openById(driveFileId);
+    return {
+      title: targetSs.getName(),
+      url: targetSs.getUrl(),
+      chunks: extractSpreadsheetToChunks_(targetSs),
+    };
+  }
+  if (linkKind === 'google_docs_link') {
+    return extractGoogleDocToChunks_(driveFileId);
+  }
+  if (linkKind === 'google_slides_link') {
+    return extractGoogleSlidesToChunks_(driveFileId);
+  }
+  if (linkKind === 'web_link') {
+    return extractWebPageToChunks_(rawUrl);
+  }
+  throw new Error('Jenis tautan belum didukung.');
+}
+
+function handleLinkExternalSource_(ss, payload) {
+  var rawUrlOrId = String(payload.sourceUrl || payload.sheetUrlOrId || '').trim();
+  var docName = String(payload.documentName || payload.title || '').trim();
+  var citationTitle = String(payload.citationTitle || '').trim() || docName;
   var notes = String(payload.notes || '').trim();
   var uploadedBy = String(payload.uploadedBy || 'Admin DUWD').trim();
 
-  var chunks = extractSpreadsheetToChunks_(targetSs);
-  var docId = 'GSHEET-' + Utilities.getUuid().slice(0, 8).toUpperCase();
+  if (!rawUrlOrId) {
+    throw new Error('Tautan sumber wajib diisi.');
+  }
+  if (!docName) {
+    throw new Error('Nama dokumen wajib diisi.');
+  }
+  if (!citationTitle) {
+    throw new Error('Judul sitasi / nama sumber wajib diisi.');
+  }
+
+  var detected = detectExternalLinkKind_(rawUrlOrId);
+  if (!detected.kind) {
+    throw new Error('Tautan tidak dikenali. Tempel URL Google Sheets, Google Docs, Google Slides, atau tautan web (https://...).');
+  }
+
+  var extracted = extractChunksForExternalLink_(detected.kind, rawUrlOrId, detected.id);
+  var chunks = extracted.chunks || [];
+  if (chunks.length === 0) {
+    throw new Error('Tidak ada isi teks yang ditemukan pada tautan tersebut.');
+  }
+
+  var prefix = detected.fileType || 'LINK';
+  var docId = prefix + '-' + Utilities.getUuid().slice(0, 8).toUpperCase();
   var nowWita = formatWita_(new Date());
 
   var indexSheet = ensureSheetHeaders_(ss, SHEET_NAMES.INDEX, SHEET_SCHEMAS.DocumentsIndex);
@@ -2952,7 +3237,8 @@ function handleLinkGoogleSheet_(ss, payload) {
     return {
       chunk_id: docId + '-C' + (idx + 1),
       doc_id: docId,
-      file_name: customTitle,
+      file_name: docName,
+      citation_title: citationTitle,
       location_label: ch.location,
       chunk_order: idx + 1,
       content_text: String(ch.text || '').slice(0, 45000),
@@ -2966,11 +3252,12 @@ function handleLinkGoogleSheet_(ss, payload) {
   var docsSheet = ensureSheetHeaders_(ss, SHEET_NAMES.DOCUMENTS, SHEET_SCHEMAS.Documents);
   var record = {
     doc_id: docId,
-    file_name: customTitle,
-    file_type: 'GSHEET',
-    source_mode: 'google_sheet_link',
-    drive_file_id: sheetId,
-    drive_url: targetSs.getUrl(),
+    file_name: docName,
+    citation_title: citationTitle,
+    file_type: detected.fileType,
+    source_mode: detected.kind,
+    drive_file_id: detected.id,
+    drive_url: extracted.url || rawUrlOrId,
     folder_id: '',
     status: 'ACTIVE',
     total_chunks: indexRecords.length,
@@ -2980,6 +3267,10 @@ function handleLinkGoogleSheet_(ss, payload) {
   };
   appendRowByHeader_(docsSheet, record);
   return record;
+}
+
+function handleLinkGoogleSheet_(ss, payload) {
+  return handleLinkExternalSource_(ss, payload);
 }
 
 function handleSyncGoogleSheet_(ss, docId) {
@@ -2995,12 +3286,18 @@ function handleSyncGoogleSheet_(ss, docId) {
   if (!targetDoc) {
     throw new Error('Dokumen tidak ditemukan: ' + docId);
   }
-  if (targetDoc.source_mode !== 'google_sheet_link') {
-    throw new Error('Sinkronisasi ulang hanya berlaku untuk sumber tautan Google Sheets.');
+  var mode = String(targetDoc.source_mode || '');
+  if (
+    mode !== 'google_sheet_link' &&
+    mode !== 'google_docs_link' &&
+    mode !== 'google_slides_link' &&
+    mode !== 'web_link'
+  ) {
+    throw new Error('Pembaruan indeks otomatis hanya berlaku untuk sumber tautan (Google Sheets, Google Docs, Google Slides, atau Web).');
   }
 
-  var targetSs = SpreadsheetApp.openById(targetDoc.drive_file_id);
-  var chunks = extractSpreadsheetToChunks_(targetSs);
+  var extracted = extractChunksForExternalLink_(mode, targetDoc.drive_url, targetDoc.drive_file_id);
+  var chunks = extracted.chunks || [];
   var nowWita = formatWita_(new Date());
 
   // Hapus potongan lama untuk doc_id ini
@@ -3009,11 +3306,13 @@ function handleSyncGoogleSheet_(ss, docId) {
   // Masukkan potongan terbaru
   var indexSheet = ensureSheetHeaders_(ss, SHEET_NAMES.INDEX, SHEET_SCHEMAS.DocumentsIndex);
   var currentStatus = String(targetDoc.status || 'ACTIVE').toUpperCase();
+  var effectiveCitation = String(targetDoc.citation_title || '').trim() || targetDoc.file_name;
   var indexRecords = chunks.map(function (ch, idx) {
     return {
       chunk_id: docId + '-C' + (idx + 1),
       doc_id: docId,
       file_name: targetDoc.file_name,
+      citation_title: effectiveCitation,
       location_label: ch.location,
       chunk_order: idx + 1,
       content_text: String(ch.text || '').slice(0, 45000),
@@ -3030,6 +3329,78 @@ function handleSyncGoogleSheet_(ss, docId) {
   });
 
   return { doc_id: docId, total_chunks: indexRecords.length, synced_at_wita: nowWita };
+}
+
+function handleUpdateDocument_(ss, payload) {
+  return withScriptLock_(10000, function () {
+    var docId = String(payload.doc_id || '').trim();
+    var newDocName = String(payload.documentName || payload.file_name || '').trim();
+    var newCitation = String(payload.citationTitle || payload.citation_title || '').trim();
+    var newNotes = payload.notes !== undefined ? String(payload.notes || '').trim() : undefined;
+
+    if (!docId) throw new Error('ID dokumen tidak valid.');
+    if (!newDocName) throw new Error('Nama dokumen wajib diisi.');
+    if (!newCitation) throw new Error('Judul sitasi / nama sumber wajib diisi.');
+
+    var docsSheet = ensureSheetHeaders_(ss, SHEET_NAMES.DOCUMENTS, SHEET_SCHEMAS.Documents);
+    var docs = readSheetObjects_(docsSheet);
+    var target = null;
+    for (var i = 0; i < docs.length; i++) {
+      if (String(docs[i].doc_id) === docId) {
+        target = docs[i];
+        break;
+      }
+    }
+    if (!target) {
+      throw new Error('Dokumen tidak ditemukan: ' + docId);
+    }
+
+    var finalFileName = newDocName;
+    // Jika berasal dari unggahan Drive, pertahankan ekstensi berkas dan ubah juga nama file di Drive
+    if (String(target.source_mode || '') === 'drive_upload') {
+      var origExt = getFileExtension_(target.file_name) || String(target.file_type || '').toLowerCase();
+      finalFileName = sanitizeDriveFileName_(newDocName, origExt && origExt !== 'file' ? origExt : '');
+      if (target.drive_file_id) {
+        try {
+          DriveApp.getFileById(target.drive_file_id).setName(finalFileName);
+        } catch (renErr) {}
+      }
+    }
+
+    var nowWita = formatWita_(new Date());
+    var docUpdates = {
+      file_name: finalFileName,
+      citation_title: newCitation,
+      uploaded_at_wita: nowWita,
+    };
+    if (newNotes !== undefined) {
+      docUpdates.notes = newNotes;
+    }
+    updateRowByHeader_(docsSheet, target._rowNumber, docUpdates);
+
+    // Perbarui juga file_name dan citation_title pada seluruh potongan di DocumentsIndex
+    var indexSheet = ensureSheetHeaders_(ss, SHEET_NAMES.INDEX, SHEET_SCHEMAS.DocumentsIndex);
+    var chunks = readSheetObjects_(indexSheet);
+    var headerMap = getHeaderMap_(indexSheet);
+    var fileCol = headerMap.file_name;
+    var citCol = headerMap.citation_title;
+    var updCol = headerMap.updated_at_wita;
+    chunks.forEach(function (ch) {
+      if (String(ch.doc_id) === docId) {
+        if (fileCol !== undefined) indexSheet.getRange(ch._rowNumber, fileCol + 1).setValue(finalFileName);
+        if (citCol !== undefined) indexSheet.getRange(ch._rowNumber, citCol + 1).setValue(newCitation);
+        if (updCol !== undefined) indexSheet.getRange(ch._rowNumber, updCol + 1).setValue(nowWita);
+      }
+    });
+
+    return {
+      doc_id: docId,
+      file_name: finalFileName,
+      citation_title: newCitation,
+      notes: newNotes !== undefined ? newNotes : target.notes,
+      updated_at_wita: nowWita,
+    };
+  });
 }
 
 function handleToggleDocumentStatus_(ss, docId, nextStatus) {
@@ -3124,7 +3495,7 @@ function handleResetRateLimit_(ss, actorKey) {
  * ============================================================================
  */
 
-function callGeminiText_(modelName, systemInstruction, userPrompt, maxOutputTokens) {
+function callGeminiTextDetailed_(modelName, systemInstruction, userPrompt, maxOutputTokens) {
   var genConfig = {
     temperature: 0.15,
   };
@@ -3143,7 +3514,11 @@ function callGeminiText_(modelName, systemInstruction, userPrompt, maxOutputToke
     ],
     generationConfig: genConfig,
   };
-  return executeGeminiRequest_(modelName, payload);
+  return executeGeminiRequestDetailed_(modelName, payload, true);
+}
+
+function callGeminiText_(modelName, systemInstruction, userPrompt, maxOutputTokens) {
+  return callGeminiTextDetailed_(modelName, systemInstruction, userPrompt, maxOutputTokens).text;
 }
 
 function callGeminiMultimodal_(modelName, prompt, mimeType, base64Data) {
@@ -3849,7 +4224,26 @@ function notifyAdminGroupKeyFailover_(ss, fromCandidate, toCandidate) {
   } catch (e) {}
 }
 
+function buildModelSpecificPayload_(basePayload, currentModel, optimizeThinking) {
+  var copy = JSON.parse(JSON.stringify(basePayload || {}));
+  if (!optimizeThinking) return copy;
+  copy.generationConfig = copy.generationConfig || {};
+  var lowerM = String(currentModel || '').toLowerCase();
+  // Matikan/minimalkan thinking tokens pada model Flash 2.5 & 3 agar sangat hemat kuota output
+  // dan mencegah jawaban terpotong di tengah kalimat!
+  if (lowerM.indexOf('gemini-2.5-') === 0) {
+    copy.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  } else if (lowerM.indexOf('gemini-3-') === 0) {
+    copy.generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };
+  }
+  return copy;
+}
+
 function executeGeminiRequest_(modelName, payloadObj) {
+  return executeGeminiRequestDetailed_(modelName, payloadObj, false).text;
+}
+
+function executeGeminiRequestDetailed_(modelName, payloadObj, optimizeThinking) {
   var ss = getSpreadsheet_();
   var settings = getSettingsMap_(ss);
   var poolState = getApiKeyPoolState_(ss);
@@ -3885,18 +4279,40 @@ function executeGeminiRequest_(modelName, payloadObj) {
         encodeURIComponent(currentModel) +
         ':generateContent';
 
+      var reqPayload = buildModelSpecificPayload_(payloadObj, currentModel, Boolean(optimizeThinking));
       var resp = UrlFetchApp.fetch(url, {
         method: 'post',
         contentType: 'application/json',
         headers: {
           'x-goog-api-key': cand.rawKey,
         },
-        payload: JSON.stringify(payloadObj),
+        payload: JSON.stringify(reqPayload),
         muteHttpExceptions: true,
       });
 
       var code = resp.getResponseCode();
       var body = resp.getContentText();
+
+      // Fallback aman bila model tertentu menolak field thinkingConfig dengan HTTP 400
+      if (
+        code === 400 &&
+        reqPayload.generationConfig &&
+        reqPayload.generationConfig.thinkingConfig &&
+        String(body || '').toLowerCase().indexOf('thinking') !== -1
+      ) {
+        delete reqPayload.generationConfig.thinkingConfig;
+        resp = UrlFetchApp.fetch(url, {
+          method: 'post',
+          contentType: 'application/json',
+          headers: {
+            'x-goog-api-key': cand.rawKey,
+          },
+          payload: JSON.stringify(reqPayload),
+          muteHttpExceptions: true,
+        });
+        code = resp.getResponseCode();
+        body = resp.getContentText();
+      }
 
       if (code >= 200 && code < 300) {
         var parsed = JSON.parse(body);
@@ -3909,19 +4325,26 @@ function executeGeminiRequest_(modelName, payloadObj) {
           recordQuotaUsage_(currentModel, 'success', promptTok, outputTok, totalTok);
         } catch (qErr) {}
 
-        var text =
+        var rawParts =
           parsed &&
           parsed.candidates &&
           parsed.candidates[0] &&
           parsed.candidates[0].content &&
           parsed.candidates[0].content.parts
             ? parsed.candidates[0].content.parts
-                .map(function (p) {
-                  return p.text || '';
-                })
-                .join('')
-                .trim()
-            : '';
+            : [];
+
+        // Saring hanya teks jawaban aktual (abaikan bagian p.thought === true agar catatan berpikir internal tidak bocor)
+        var visibleParts = rawParts.filter(function (p) {
+          return p && !p.thought && typeof p.text === 'string' && p.text.length > 0;
+        });
+        var text = (visibleParts.length > 0 ? visibleParts : rawParts)
+          .map(function (p) {
+            return p && p.text ? p.text : '';
+          })
+          .join('')
+          .trim();
+
         if (!text) {
           throw new Error('Gemini mengembalikan respons kosong.');
         }
@@ -3947,7 +4370,15 @@ function executeGeminiRequest_(modelName, payloadObj) {
           notifyAdminGroupKeyFailover_(ss, switchedFrom, cand);
         }
 
-        return text;
+        return {
+          text: text,
+          inputTokens: promptTok,
+          outputTokens: outputTok,
+          totalTokens: totalTok,
+          model: currentModel,
+          keyLabel: formatApiKeyDisplayTitle_(cand.slot, cand.label),
+          keyMasked: cand.masked,
+        };
       }
 
       try {
@@ -4158,20 +4589,46 @@ function recordWaSentQuota_(ss, modelName, count) {
   });
 }
 
+var LAST_USAGE_TX_PROP = 'DUWD_LAST_USAGE_TX';
+
+function saveLastUsageTx_(txObj) {
+  try {
+    PropertiesService.getScriptProperties().setProperty(LAST_USAGE_TX_PROP, JSON.stringify(txObj || {}));
+  } catch (e) {}
+}
+
+function loadLastUsageTx_() {
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(LAST_USAGE_TX_PROP);
+    if (raw) {
+      var parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && parsed.totalTokens !== undefined) {
+        return parsed;
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+
 /**
  * Menyusun ringkasan kuota harian & riwayat lengkap per model untuk dashboard frontend.
- * Menggabungkan otomatis baris bertanggal & bermodel sama agar angka selalu akurat.
+ * Otomatis menyesuaikan kapasitas kuota harian berdasarkan jumlah API Key aktif di pool!
  */
-function buildQuotaSummaryAndHistory_(ss, settings) {
+function buildQuotaSummaryAndHistory_(ss, settings, poolSummaryOpt) {
   var sheet = ensureSheetHeaders_(ss, SHEET_NAMES.QUOTA_USAGE, SHEET_SCHEMAS.QuotaUsage);
   var rows = readSheetObjects_(sheet);
   var today = formatDateWita_(new Date());
 
-  var dailyReqLimit = Math.max(1, parseInt(settings.quota_daily_limit_requests || '250', 10) || 250);
-  var dailyTokLimit = Math.max(
+  var poolSummary = poolSummaryOpt || getApiKeyPoolState_(ss).summary;
+  var activeKeysMultiplier = Math.max(1, poolSummary ? Number(poolSummary.activeKeys) || 1 : 1);
+
+  var perKeyReqLimit = Math.max(1, parseInt(settings.quota_daily_limit_requests || '250', 10) || 250);
+  var perKeyTokLimit = Math.max(
     1000,
     parseInt(settings.quota_daily_limit_tokens || '250000', 10) || 250000
   );
+  var dailyReqLimit = perKeyReqLimit * activeKeysMultiplier;
+  var dailyTokLimit = perKeyTokLimit * activeKeysMultiplier;
 
   var todayReqTotal = 0;
   var todayReqSuccess = 0;
@@ -4262,6 +4719,8 @@ function buildQuotaSummaryAndHistory_(ss, settings) {
   return {
     summary: {
       todayWita: today,
+      perKeyDailyRequestLimit: perKeyReqLimit,
+      perKeyDailyTokenLimit: perKeyTokLimit,
       dailyRequestLimit: dailyReqLimit,
       dailyTokenLimit: dailyTokLimit,
       todayRequestsTotal: todayReqTotal,
@@ -4336,7 +4795,7 @@ function getNextGeminiResetWita_() {
   return dayNames[dayNum] + ', ' + dateNum + ' ' + monthNames[monthIdx] + ' ' + yearNum + ' pukul ' + timeStr + ' WITA';
 }
 
-function formatQuotaReportText_(summary, settings, contextLabel, poolSummary) {
+function formatQuotaReportText_(summary, settings, contextLabel, poolSummary, lastTxOpt) {
   var groupLabel = summary.adminGroupName ? ' (' + summary.adminGroupName + ')' : '';
   var threshold = Math.max(50, Math.min(99, parseInt(settings.quota_low_threshold_pct || '80', 10) || 80));
 
@@ -4345,16 +4804,21 @@ function formatQuotaReportText_(summary, settings, contextLabel, poolSummary) {
   var poolCooldown = poolSummary ? poolSummary.cooldownKeys : 0;
   var activeKeyLabel = poolSummary ? poolSummary.currentActiveKeyLabel : 'Kunci Utama';
   var activeKeyMasked = poolSummary && poolSummary.currentActiveKeyMasked ? ' (' + poolSummary.currentActiveKeyMasked + ')' : '';
+  var keyMultNote =
+    poolActive > 1 && summary.perKeyDailyRequestLimit
+      ? ' (' + poolActive + ' kunci × ' + formatNumberId_(summary.perKeyDailyRequestLimit) + '/kunci)'
+      : '';
 
   var statusAlert = 'Status: Aman.';
   if (poolActive > 0 && poolReady === 0) {
     statusAlert = '*Status: Perhatian — seluruh API Key di pool sedang limit/istirahat.*';
   } else if (poolActive > 1 && poolReady <= 1) {
     statusAlert = '*Status: Perhatian — tersisa 1 API Key yang siap pakai.*';
-  } else if (poolActive <= 1 && (summary.todayRequests429 > 0 || summary.todayRequestUsagePct >= threshold)) {
-    statusAlert = '*Status: Perhatian — kuota mulai menipis atau terdeteksi batas 429.*';
+  } else if (summary.todayRequestUsagePct >= threshold || summary.todayTokenUsagePct >= threshold) {
+    statusAlert = '*Status: Perhatian — pemakaian kuota gabungan mulai mendekati batas harian.*';
   }
 
+  var tx = lastTxOpt || loadLastUsageTx_();
   var lines = [
     '*Update Kuota DUWD - WA BOT*' + groupLabel,
     'Tanggal: ' + summary.todayWita + ' (' + formatWita_(new Date()) + ')',
@@ -4363,45 +4827,82 @@ function formatQuotaReportText_(summary, settings, contextLabel, poolSummary) {
     '• Sedang Dipakai: *' + activeKeyLabel + '*' + activeKeyMasked,
     '• Total API Key Ready: *' + poolReady + ' dari ' + poolActive + ' kunci aktif*' +
       (poolCooldown > 0 ? ' (' + poolCooldown + ' sedang jeda limit)' : ''),
-    '',
-    '*Pemakaian Request Hari Ini:*',
+  ];
+
+  if (tx && (tx.totalTokens > 0 || tx.inputTokens > 0 || tx.outputTokens > 0)) {
+    lines.push('');
+    lines.push('*Pemakaian Kuota Pesan Terakhir:*');
+    if (tx.trigger) {
+      lines.push('• Pemicu: ' + tx.trigger);
+    }
+    lines.push(
+      '• Token Input: *' +
+        formatNumberId_(tx.inputTokens) +
+        '* | Token Output: *' +
+        formatNumberId_(tx.outputTokens) +
+        '* | Total: *' +
+        formatNumberId_(tx.totalTokens) +
+        '*'
+    );
+    if (tx.keyLabel || tx.model) {
+      lines.push(
+        '• Diproses oleh: ' +
+          (tx.keyLabel || activeKeyLabel) +
+          (tx.model ? ' (' + tx.model + ')' : '')
+      );
+    }
+  }
+
+  lines.push('');
+  lines.push('*Pemakaian Request Hari Ini (Total Pool):*');
+  lines.push(
     '• Terpakai: *' +
       formatNumberId_(summary.todayRequestsTotal) +
       ' / ' +
       formatNumberId_(summary.dailyRequestLimit) +
       '* (' +
       summary.todayRequestUsagePct +
-      '%)',
-    '• Sisa Target Harian: *' + formatNumberId_(summary.todayRemainingRequests) + ' permintaan*',
+      '%)' +
+      keyMultNote
+  );
+  lines.push('• Sisa Kapasitas Harian: *' + formatNumberId_(summary.todayRemainingRequests) + ' permintaan*');
+  lines.push(
     '• Berhasil: ' +
       formatNumberId_(summary.todayRequestsSuccess) +
       ' | Limit 429: ' +
       formatNumberId_(summary.todayRequests429) +
       ' | Gagal: ' +
-      formatNumberId_(summary.todayRequestsError),
-    '',
-    '*Pemakaian Token Hari Ini:*',
-    '• Total: *' +
+      formatNumberId_(summary.todayRequestsError)
+  );
+  lines.push('');
+  lines.push('*Pemakaian Token Hari Ini (Total Pool):*');
+  lines.push(
+    '• Terpakai: *' +
       formatNumberId_(summary.todayTotalTokens) +
       ' / ' +
       formatNumberId_(summary.dailyTokenLimit) +
       '* (' +
       summary.todayTokenUsagePct +
-      '%)',
-    '• Pesan WA Terkirim: ' + formatNumberId_(summary.todayWaSent) + ' pesan',
-    '',
-    statusAlert,
-  ];
+      '%)'
+  );
+  lines.push(
+    '• Rincian Harian: Input ' +
+      formatNumberId_(summary.todayInputTokens) +
+      ' | Output ' +
+      formatNumberId_(summary.todayOutputTokens)
+  );
+  lines.push('• Pesan WA Terkirim: ' + formatNumberId_(summary.todayWaSent) + ' pesan');
+  lines.push('');
+  lines.push(statusAlert);
 
-  if (contextLabel) {
-    lines.push('Pemicu: ' + contextLabel);
+  if (contextLabel && (!tx || tx.trigger !== contextLabel)) {
+    lines.push('Pemicu Laporan: ' + contextLabel);
   }
-  // Tanpa https:// agar WhatsApp tidak memunculkan kotak preview link yang memanjangkan pesan
   lines.push('Cek kuota akun asli: ai.dev/rate-limit');
   return lines.join('\n');
 }
 
-function sendQuotaUpdateToAdminGroup_(ss, settings, contextLabel) {
+function sendQuotaUpdateToAdminGroup_(ss, settings, contextLabel, lastTxOpt) {
   var groupId = String(settings.admin_group_id || '').trim();
   if (!groupId) {
     return {
@@ -4411,9 +4912,15 @@ function sendQuotaUpdateToAdminGroup_(ss, settings, contextLabel) {
     };
   }
 
-  var quotaData = buildQuotaSummaryAndHistory_(ss, settings);
   var poolState = getApiKeyPoolState_(ss);
-  var reportText = formatQuotaReportText_(quotaData.summary, settings, contextLabel, poolState.summary);
+  var quotaData = buildQuotaSummaryAndHistory_(ss, settings, poolState.summary);
+  var reportText = formatQuotaReportText_(
+    quotaData.summary,
+    settings,
+    contextLabel,
+    poolState.summary,
+    lastTxOpt
+  );
   var isGroup = groupId.indexOf('@g.us') !== -1 || groupId.indexOf('-') !== -1;
   var sendRes = sendMiposMessage_(settings, groupId, reportText, isGroup);
 
@@ -4455,18 +4962,18 @@ function sendLowQuotaShortAlert_(ss, settings, boldText, bucketTag) {
   }
 }
 
-function maybeNotifyAdminGroupQuota_(ss, settings, contextLabel) {
+function maybeNotifyAdminGroupQuota_(ss, settings, contextLabel, lastTxOpt) {
   var enabled = String(settings.quota_notify_enabled || 'true').toLowerCase() === 'true';
   var groupId = String(settings.admin_group_id || '').trim();
   if (!groupId) return;
 
-  var quotaData = buildQuotaSummaryAndHistory_(ss, settings);
   var poolState = getApiKeyPoolState_(ss);
   var pool = poolState.summary;
+  var quotaData = buildQuotaSummaryAndHistory_(ss, settings, pool);
   var s = quotaData.summary;
   var threshold = Math.max(50, Math.min(99, parseInt(settings.quota_low_threshold_pct || '80', 10) || 80));
 
-  // 1. Peringatan singkat & tebal saat API Key ready menipis (tersisa <= 1) atau target harian menipis saat hanya punya 1 kunci
+  // 1. Peringatan singkat & tebal saat API Key ready menipis (tersisa <= 1) atau target harian gabungan menipis
   var maxPct = Math.max(s.todayRequestUsagePct, s.todayTokenUsagePct);
   if (pool.activeKeys > 1 && pool.readyKeys <= 1) {
     var poolAlert =
@@ -4480,7 +4987,7 @@ function maybeNotifyAdminGroupQuota_(ss, settings, contextLabel) {
       pool.activeKeys +
       ' API Key siap pakai (Ready). Siapkan cadangan bila diperlukan.*';
     sendLowQuotaShortAlert_(ss, settings, poolAlert, 'pool_low_' + pool.readyKeys);
-  } else if (pool.activeKeys <= 1 && (maxPct >= threshold || s.todayRequests429 > 0)) {
+  } else if (maxPct >= threshold || (pool.activeKeys <= 1 && s.todayRequests429 > 0)) {
     var remPct = Math.max(0, 100 - maxPct);
     var bucket = maxPct >= 95 ? '95' : maxPct >= 90 ? '90' : String(threshold);
     var shortAlert =
@@ -4492,7 +4999,7 @@ function maybeNotifyAdminGroupQuota_(ss, settings, contextLabel) {
       '/' +
       pool.activeKeys +
       ' Ready)*\n' +
-      '*Sisa kuota hari ini tinggal ' +
+      '*Sisa kuota gabungan hari ini tinggal ' +
       formatNumberId_(s.todayRemainingRequests) +
       ' permintaan (' +
       remPct +
@@ -4515,7 +5022,7 @@ function maybeNotifyAdminGroupQuota_(ss, settings, contextLabel) {
   }
 
   if (shouldSend) {
-    sendQuotaUpdateToAdminGroup_(ss, settings, contextLabel);
+    sendQuotaUpdateToAdminGroup_(ss, settings, contextLabel, lastTxOpt);
   }
 }
 

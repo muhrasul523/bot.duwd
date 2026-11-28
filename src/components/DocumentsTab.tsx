@@ -1,26 +1,31 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   ExternalLink,
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  Globe,
   Link2,
   Loader2,
+  Pencil,
   Power,
   RefreshCw,
   Search,
   Trash2,
   UploadCloud,
+  X,
 } from 'lucide-react';
 import {
   deleteDocumentRecord,
   extractDriveIdFromInput,
   formatBytes,
-  linkExternalGoogleSheet,
+  linkExternalSource,
   readFileAsBase64WithProgress,
   syncExternalGoogleSheet,
   toggleDocumentActiveStatus,
+  updateDocumentRecord,
   uploadDocumentToGas,
 } from '../services/gasApi';
 import type {
@@ -41,17 +46,56 @@ interface DocumentsTabProps {
   onNavigate: (tab: AppTab) => void;
 }
 
-const ACCEPTED_EXTENSIONS = '.pdf,.docx,.doc,.xlsx,.xls,.csv,.pptx,.ppt,.jpg,.jpeg,.png,.webp,.txt';
+const ACCEPTED_EXTENSIONS = '.pdf,.docx,.doc,.xlsx,.xls,.csv,.pptx,.ppt,.jpg,.jpeg,.png,.webp,.txt,.md';
 const MAX_UPLOAD_MB = 18;
 
-function safeHttpsUrl(url?: string): string | null {
+function safeExternalUrl(url?: string): string | null {
   if (!url) return null;
   try {
     const parsed = new URL(url);
-    return parsed.protocol === 'https:' ? parsed.toString() : null;
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;
   } catch {
     return null;
   }
+}
+
+function stripExtension(name: string): string {
+  const idx = name.lastIndexOf('.');
+  if (idx <= 0) return name;
+  return name.slice(0, idx);
+}
+
+function detectLinkPreviewLabel(raw: string): { valid: boolean; label: string } {
+  const s = raw.trim();
+  if (!s) return { valid: false, label: '' };
+  if (/docs\.google\.com\/spreadsheets\/d\//i.test(s)) {
+    return { valid: true, label: 'Terdeteksi: Google Sheets' };
+  }
+  if (/docs\.google\.com\/document\/d\//i.test(s)) {
+    return { valid: true, label: 'Terdeteksi: Google Docs' };
+  }
+  if (/docs\.google\.com\/presentation\/d\//i.test(s)) {
+    return { valid: true, label: 'Terdeteksi: Google Slides' };
+  }
+  if (/^https?:\/\/[^/\s]+\.[^/\s]+/i.test(s)) {
+    return { valid: true, label: 'Terdeteksi: Tautan Halaman Web' };
+  }
+  if (extractDriveIdFromInput(s)) {
+    return { valid: true, label: 'Terdeteksi: ID Google Sheets' };
+  }
+  return {
+    valid: false,
+    label: 'Tempel tautan lengkap (https://...) Google Sheets, Google Docs, Google Slides, atau Web.',
+  };
+}
+
+function isLinkSourceMode(mode: DocumentRecord['source_mode']): boolean {
+  return (
+    mode === 'google_sheet_link' ||
+    mode === 'google_docs_link' ||
+    mode === 'google_slides_link' ||
+    mode === 'web_link'
+  );
 }
 
 export function DocumentsTab({
@@ -65,8 +109,14 @@ export function DocumentsTab({
 }: DocumentsTabProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Pilih mode terlebih dahulu: Unggah Berkas atau Tautan / Link Sumber
+  const [sourceInputMode, setSourceInputMode] = useState<'file' | 'link'>('file');
+
+  // State Unggah Berkas
   const [dragOver, setDragOver] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [fileDocName, setFileDocName] = useState('');
+  const [fileCitationTitle, setFileCitationTitle] = useState('');
   const [uploadNotes, setUploadNotes] = useState('');
   const [uploadedBy, setUploadedBy] = useState('Admin DUWD');
   const [uploadProgress, setUploadProgress] = useState<UploadProgressState>({
@@ -77,19 +127,29 @@ export function DocumentsTab({
     detail: '',
   });
 
-  const [sheetUrlInput, setSheetUrlInput] = useState('');
-  const [sheetTitleInput, setSheetTitleInput] = useState('');
-  const [sheetNotesInput, setSheetNotesInput] = useState('');
-  const [linkingSheet, setLinkingSheet] = useState(false);
+  // State Tautan / Link Sumber (Google Sheet, Google Docs, Google Slides, Link Web)
+  const [linkUrlInput, setLinkUrlInput] = useState('');
+  const [linkDocName, setLinkDocName] = useState('');
+  const [linkCitationTitle, setLinkCitationTitle] = useState('');
+  const [linkNotesInput, setLinkNotesInput] = useState('');
+  const [linkingSource, setLinkingSource] = useState(false);
 
+  // State Pencarian, Filter, Edit Per Dokumen, & Aksi Baris
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
   const [busyDocId, setBusyDocId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  const [editingDocId, setEditingDocId] = useState<string | null>(null);
+  const [editDocName, setEditDocName] = useState('');
+  const [editCitationTitle, setEditCitationTitle] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+
   const documents = dashboard?.documents ?? [];
   const driveFolderId = dashboard?.summary.driveFolderId || '';
-  const driveFolderLink = safeHttpsUrl(dashboard?.summary.driveFolderUrl);
+  const driveFolderLink = safeExternalUrl(dashboard?.summary.driveFolderUrl);
+
+  const linkDetection = useMemo(() => detectLinkPreviewLabel(linkUrlInput), [linkUrlInput]);
 
   const filteredDocs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -98,6 +158,7 @@ export function DocumentsTab({
       if (!q) return true;
       return (
         doc.file_name.toLowerCase().includes(q) ||
+        (doc.citation_title || '').toLowerCase().includes(q) ||
         doc.file_type.toLowerCase().includes(q) ||
         (doc.notes || '').toLowerCase().includes(q) ||
         doc.doc_id.toLowerCase().includes(q)
@@ -116,12 +177,19 @@ export function DocumentsTab({
       return;
     }
     setSelectedFile(file);
+    const suggested = stripExtension(file.name).replace(/[_]+/g, ' ').trim();
+    if (!fileDocName.trim()) {
+      setFileDocName(suggested);
+    }
+    if (!fileCitationTitle.trim()) {
+      setFileCitationTitle(suggested);
+    }
   }
 
   async function handleUploadSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!connection.connected) {
-      onNotify('info', 'Backend belum terhubung', 'Hubungkan URL Web App GAS terlebih dahulu.');
+      onNotify('info', 'Koneksi belum aktif', 'Hubungkan URL Web App pada menu Pengaturan terlebih dahulu.');
       onNavigate('settings');
       return;
     }
@@ -129,11 +197,19 @@ export function DocumentsTab({
       onNotify('info', 'Pilih berkas terlebih dahulu');
       return;
     }
+    if (!fileDocName.trim() || !fileCitationTitle.trim()) {
+      onNotify(
+        'error',
+        'Nama Dokumen & Judul Sitasi wajib diisi',
+        'Isi kedua kolom tersebut agar berkas tersimpan rapi dan sumber jawaban WA jelas.'
+      );
+      return;
+    }
     if (!driveFolderId) {
       onNotify(
         'error',
         'Folder Google Drive belum diatur',
-        'Atur Tautan atau ID Folder Google Drive pada menu Pengaturan & Deploy terlebih dahulu.'
+        'Atur Tautan atau ID Folder Google Drive pada menu Pengaturan terlebih dahulu.'
       );
       onNavigate('settings');
       return;
@@ -143,10 +219,10 @@ export function DocumentsTab({
     try {
       setUploadProgress({
         active: true,
-        fileName: selectedFile.name,
+        fileName: fileDocName.trim(),
         percent: 8,
         stageLabel: 'Membaca berkas dari perangkat...',
-        detail: `${formatBytes(selectedFile.size)}`,
+        detail: `${selectedFile.name} · ${formatBytes(selectedFile.size)}`,
       });
 
       const base64Data = await readFileAsBase64WithProgress(selectedFile, (readPct) => {
@@ -159,13 +235,12 @@ export function DocumentsTab({
 
       setUploadProgress({
         active: true,
-        fileName: selectedFile.name,
+        fileName: fileDocName.trim(),
         percent: 42,
-        stageLabel: 'Mengunggah ke Google Drive & mengekstrak teks...',
-        detail: 'Menyimpan berkas asli ke folder Drive lalu mengindeks halaman/slide/sheet ke Google Sheets.',
+        stageLabel: 'Menyimpan ke Google Drive & mengekstrak isi dokumen...',
+        detail: 'Berkas akan disimpan sesuai Nama Dokumen lalu diindeks otomatis.',
       });
 
-      // Animasi progress realistis selama server GAS memproses ekstraksi/OCR
       progressTimer = window.setInterval(() => {
         setUploadProgress((prev) => {
           if (!prev.active || prev.percent >= 92) return prev;
@@ -176,7 +251,7 @@ export function DocumentsTab({
             stageLabel:
               next < 68
                 ? 'Menyimpan berkas asli di Google Drive...'
-                : 'Mengekstrak & mengindeks potongan ke DocumentsIndex...',
+                : 'Mengekstrak & mengindeks bagian teks...',
           };
         });
       }, 900);
@@ -186,6 +261,9 @@ export function DocumentsTab({
         connection.adminToken,
         {
           fileName: selectedFile.name,
+          originalFileName: selectedFile.name,
+          documentName: fileDocName.trim(),
+          citationTitle: fileCitationTitle.trim(),
           mimeType: selectedFile.type || 'application/octet-stream',
           base64Data,
           folderId: driveFolderId,
@@ -197,19 +275,21 @@ export function DocumentsTab({
       if (progressTimer) window.clearInterval(progressTimer);
       setUploadProgress({
         active: true,
-        fileName: selectedFile.name,
+        fileName: record.file_name,
         percent: 100,
         stageLabel: 'Selesai diunggah & terindeks!',
-        detail: `${record.total_chunks} bagian tersimpan ke Google Sheets dan berkas asli ada di Drive.`,
+        detail: `${record.total_chunks} bagian tersimpan. Sitasi WA: ${record.citation_title || record.file_name}`,
       });
 
       onDashboardUpdate(updatedDashboard);
       onNotify(
         'success',
-        'Dokumen berhasil diindeks',
-        `${record.file_name} (${record.total_chunks} bagian) kini aktif untuk duwd-tanya.`
+        'Dokumen berhasil diunggah',
+        `Tersimpan sebagai "${record.file_name}" (Sitasi: ${record.citation_title || record.file_name}).`
       );
       setSelectedFile(null);
+      setFileDocName('');
+      setFileCitationTitle('');
       setUploadNotes('');
       if (fileInputRef.current) fileInputRef.current.value = '';
 
@@ -222,57 +302,107 @@ export function DocumentsTab({
       onNotify(
         'error',
         'Gagal mengunggah dokumen',
-        err instanceof Error ? err.message : 'Terjadi kesalahan saat menghubungi Apps Script.'
+        err instanceof Error ? err.message : 'Terjadi kesalahan saat memproses unggahan.'
       );
     }
   }
 
-  async function handleLinkSheetSubmit(e: React.FormEvent) {
+  async function handleLinkSourceSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!connection.connected) {
-      onNotify('info', 'Backend belum terhubung', 'Hubungkan URL Web App GAS terlebih dahulu.');
+      onNotify('info', 'Koneksi belum aktif', 'Hubungkan URL Web App pada menu Pengaturan terlebih dahulu.');
       onNavigate('settings');
       return;
     }
-    const parsedId = extractDriveIdFromInput(sheetUrlInput);
-    if (!parsedId) {
+    if (!linkUrlInput.trim() || !linkDetection.valid) {
       onNotify(
         'error',
-        'Tautan atau ID Google Sheets tidak valid',
-        'Tempel URL lengkap Google Sheets (https://docs.google.com/spreadsheets/d/...) atau ID-nya.'
+        'Tautan sumber belum valid',
+        'Tempel tautan Google Sheets, Google Docs, Google Slides, atau URL web (https://...).'
+      );
+      return;
+    }
+    if (!linkDocName.trim() || !linkCitationTitle.trim()) {
+      onNotify(
+        'error',
+        'Nama Dokumen & Judul Sitasi wajib diisi',
+        'Isi kedua kolom tersebut agar sumber tampil rapi pada jawaban WhatsApp.'
       );
       return;
     }
 
-    setLinkingSheet(true);
+    setLinkingSource(true);
     try {
-      const { record, dashboard: updatedDashboard } = await linkExternalGoogleSheet(
+      const { record, dashboard: updatedDashboard } = await linkExternalSource(
         connection.webAppUrl,
         connection.adminToken,
         {
-          sheetUrlOrId: sheetUrlInput.trim(),
-          title: sheetTitleInput.trim(),
-          notes: sheetNotesInput.trim(),
+          sourceUrl: linkUrlInput.trim(),
+          documentName: linkDocName.trim(),
+          citationTitle: linkCitationTitle.trim(),
+          notes: linkNotesInput.trim(),
           uploadedBy: uploadedBy.trim() || 'Admin DUWD',
         }
       );
       onDashboardUpdate(updatedDashboard);
       onNotify(
         'success',
-        'Google Sheets berhasil ditautkan',
-        `${record.file_name} (${record.total_chunks} bagian) telah diindeks.`
+        'Tautan sumber berhasil diindeks',
+        `${record.file_name} (${record.total_chunks} bagian) · Sitasi: ${record.citation_title || record.file_name}`
       );
-      setSheetUrlInput('');
-      setSheetTitleInput('');
-      setSheetNotesInput('');
+      setLinkUrlInput('');
+      setLinkDocName('');
+      setLinkCitationTitle('');
+      setLinkNotesInput('');
     } catch (err) {
       onNotify(
         'error',
-        'Gagal menautkan Google Sheets',
-        err instanceof Error ? err.message : 'Pastikan akun GAS memiliki izin baca ke Spreadsheet tersebut.'
+        'Gagal menautkan sumber',
+        err instanceof Error
+          ? err.message
+          : 'Pastikan tautan dapat diakses oleh akun Google Apps Script Anda.'
       );
     } finally {
-      setLinkingSheet(false);
+      setLinkingSource(false);
+    }
+  }
+
+  function startEditDocument(doc: DocumentRecord) {
+    setConfirmDeleteId(null);
+    setEditingDocId(doc.doc_id);
+    setEditDocName(
+      doc.source_mode === 'drive_upload' ? stripExtension(doc.file_name) : doc.file_name
+    );
+    setEditCitationTitle(doc.citation_title || stripExtension(doc.file_name));
+    setEditNotes(doc.notes || '');
+  }
+
+  async function handleSaveEditDocument(doc: DocumentRecord) {
+    if (!editDocName.trim() || !editCitationTitle.trim()) {
+      onNotify('error', 'Nama Dokumen dan Judul Sitasi wajib diisi');
+      return;
+    }
+    setBusyDocId(doc.doc_id);
+    try {
+      const updated = await updateDocumentRecord(connection.webAppUrl, connection.adminToken, {
+        doc_id: doc.doc_id,
+        documentName: editDocName.trim(),
+        citationTitle: editCitationTitle.trim(),
+        notes: editNotes.trim(),
+      });
+      onDashboardUpdate(updated);
+      setEditingDocId(null);
+      onNotify(
+        'success',
+        'Data dokumen diperbarui',
+        doc.source_mode === 'drive_upload'
+          ? 'Nama berkas di Drive, daftar dokumen, dan judul sitasi WA telah diperbarui.'
+          : 'Nama sumber dan judul sitasi WA telah diperbarui.'
+      );
+    } catch (err) {
+      onNotify('error', 'Gagal memperbarui dokumen', err instanceof Error ? err.message : '');
+    } finally {
+      setBusyDocId(null);
     }
   }
 
@@ -299,7 +429,7 @@ export function DocumentsTab({
     }
   }
 
-  async function handleSyncSheet(doc: DocumentRecord) {
+  async function handleSyncSource(doc: DocumentRecord) {
     setBusyDocId(doc.doc_id);
     try {
       const updated = await syncExternalGoogleSheet(
@@ -308,9 +438,9 @@ export function DocumentsTab({
         doc.doc_id
       );
       onDashboardUpdate(updated);
-      onNotify('success', 'Indeks Google Sheets diperbarui', `${doc.file_name} berhasil diperbarui.`);
+      onNotify('success', 'Isi sumber tautan diperbarui', `${doc.file_name} berhasil dibaca ulang.`);
     } catch (err) {
-      onNotify('error', 'Gagal memperbarui Sheet', err instanceof Error ? err.message : '');
+      onNotify('error', 'Gagal memperbarui tautan', err instanceof Error ? err.message : '');
     } finally {
       setBusyDocId(null);
     }
@@ -341,6 +471,27 @@ export function DocumentsTab({
     }
   }
 
+  function renderSourceIcon(doc: DocumentRecord) {
+    if (doc.source_mode === 'google_sheet_link') {
+      return <FileSpreadsheet className="w-5 h-5 text-emerald-700 mt-0.5 shrink-0" />;
+    }
+    if (doc.source_mode === 'web_link') {
+      return <Globe className="w-5 h-5 text-indigo-600 mt-0.5 shrink-0" />;
+    }
+    if (doc.source_mode === 'google_docs_link' || doc.source_mode === 'google_slides_link') {
+      return <Link2 className="w-5 h-5 text-sky-600 mt-0.5 shrink-0" />;
+    }
+    return <FileText className="w-5 h-5 text-[#0071E3] mt-0.5 shrink-0" />;
+  }
+
+  function getExternalLinkLabel(doc: DocumentRecord): string {
+    if (doc.source_mode === 'web_link') return 'Buka Halaman Web';
+    if (doc.source_mode === 'google_sheet_link') return 'Buka Google Sheets';
+    if (doc.source_mode === 'google_docs_link') return 'Buka Google Docs';
+    if (doc.source_mode === 'google_slides_link') return 'Buka Google Slides';
+    return 'Buka di Drive';
+  }
+
   return (
     <div className="space-y-8">
       {/* Header & Target Drive Notice */}
@@ -350,8 +501,8 @@ export function DocumentsTab({
             Dokumen Sumber &amp; Indeks Pengetahuan
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Berkas asli disimpan ke folder Google Drive DUWD, sedangkan ekstraksi teks terstruktur
-            diindeks per halaman/slide/sheet ke Google Sheets.
+            Pilih jenis sumber (Unggah Berkas ke Drive atau Tautan Google Sheets / Docs / Web).
+            Nama Dokumen dan Judul Sitasi wajib diisi agar sumber jawaban WA bersih dan akurat.
           </p>
         </div>
 
@@ -398,24 +549,56 @@ export function DocumentsTab({
         </div>
       </div>
 
-      {/* Upload & Link Sheet Grid */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Upload File Form */}
-        <form
-          onSubmit={handleUploadSubmit}
-          className="lg:col-span-7 ios-surface rounded-3xl p-6 sm:p-7 flex flex-col justify-between space-y-5"
-        >
-          <div className="space-y-4">
-            <div>
-              <h2 className="font-display text-lg font-bold text-slate-900">
-                Unggah Dokumen ke Google Drive
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Mendukung PDF, Word (DOCX/DOC), Excel (XLSX/XLS), CSV, PowerPoint (PPTX/PPT), dan
-                gambar JPG/PNG (OCR otomatis).
-              </p>
-            </div>
+      {/* Unified Add Source Card (Choose File Upload vs Link Source First) */}
+      <section className="ios-surface rounded-3xl p-6 sm:p-7 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200/75 pb-5">
+          <div>
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              Tambah Sumber Pengetahuan Baru
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Pilih terlebih dahulu apakah ingin mengunggah berkas atau menautkan link sumber.
+            </p>
+          </div>
 
+          <div
+            className="inline-flex items-center p-1 rounded-2xl bg-slate-100/95 self-start sm:self-auto"
+            role="tablist"
+            aria-label="Pilih metode tambah sumber"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sourceInputMode === 'file'}
+              onClick={() => setSourceInputMode('file')}
+              className={`inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all whitespace-nowrap cursor-pointer ${
+                sourceInputMode === 'file'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <UploadCloud className="w-4 h-4" />
+              Unggah Berkas (File)
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sourceInputMode === 'link'}
+              onClick={() => setSourceInputMode('link')}
+              className={`inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all whitespace-nowrap cursor-pointer ${
+                sourceInputMode === 'link'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Link2 className="w-4 h-4" />
+              Tautan / Link Sumber
+            </button>
+          </div>
+        </div>
+
+        {sourceInputMode === 'file' ? (
+          <form onSubmit={handleUploadSubmit} className="space-y-5">
             <div
               onDragOver={(e) => {
                 e.preventDefault();
@@ -437,7 +620,7 @@ export function DocumentsTab({
                   fileInputRef.current?.click();
                 }
               }}
-              className={`rounded-2xl border border-dashed px-5 py-8 text-center transition-colors cursor-pointer ${
+              className={`rounded-2xl border border-dashed px-5 py-7 text-center transition-colors cursor-pointer ${
                 dragOver
                   ? 'border-[#0071E3] bg-sky-50/70'
                   : 'border-slate-300 bg-slate-50/60 hover:border-slate-400 hover:bg-slate-50'
@@ -466,25 +649,76 @@ export function DocumentsTab({
                     Seret berkas ke sini atau klik untuk memilih
                   </p>
                   <p className="text-xs text-slate-500">
-                    PDF, DOCX, XLSX, CSV, PPTX, JPG, PNG · Maksimal {MAX_UPLOAD_MB} MB
+                    PDF, Word (DOCX/DOC), Excel (XLSX/XLS), CSV, PowerPoint (PPTX/PPT), TXT, JPG,
+                    PNG · Maksimal {MAX_UPLOAD_MB} MB
                   </p>
                 </div>
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                  Nama Dokumen <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={fileDocName}
+                  onChange={(e) => setFileDocName(e.target.value)}
+                  placeholder="Contoh: RPKA DUWD 2027"
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Menjadi nama berkas yang disimpan di folder Google Drive (ekstensi asli tetap
+                  dipertahankan).
+                </p>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-800">
+                    Judul Sitasi / Nama Sumber di WA <span className="text-rose-600">*</span>
+                  </label>
+                  {fileDocName.trim() && fileCitationTitle.trim() !== fileDocName.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setFileCitationTitle(fileDocName.trim())}
+                      className="text-[11px] font-semibold text-[#0071E3] hover:underline cursor-pointer"
+                    >
+                      Samakan dengan Nama Dokumen
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  required
+                  value={fileCitationTitle}
+                  onChange={(e) => setFileCitationTitle(e.target.value)}
+                  placeholder="Contoh: RPKA DUWD 2027"
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Teks inilah yang disebut bot pada bagian <strong>*Sumber:*</strong> saat membalas
+                  di WhatsApp.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Catatan / Klasifikasi Dokumen (Opsional)
+                  Catatan Tambahan (Opsional)
                 </label>
                 <input
                   type="text"
                   value={uploadNotes}
                   onChange={(e) => setUploadNotes(e.target.value)}
-                  placeholder="Contoh: Pedoman Pembinaan Wilayah 2026"
-                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/90 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                  placeholder="Contoh: Hasil Raker Wilayah Tahun 2027"
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
                 />
               </div>
+
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
                   Nama Pengunggah
@@ -494,12 +728,11 @@ export function DocumentsTab({
                   value={uploadedBy}
                   onChange={(e) => setUploadedBy(e.target.value)}
                   placeholder="Admin DUWD"
-                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/90 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
                 />
               </div>
             </div>
 
-            {/* Progress Bar Indikator Upload & Ekstraksi */}
             {uploadProgress.active && (
               <div className="pt-2 space-y-2" role="status" aria-live="polite">
                 <div className="flex items-center justify-between gap-2 text-xs">
@@ -521,98 +754,151 @@ export function DocumentsTab({
                 )}
               </div>
             )}
-          </div>
 
-          <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
-            <span className="text-xs text-slate-500">
-              {connection.connected
-                ? 'Tersimpan otomatis ke folder Drive & tab DocumentsIndex'
-                : 'Hubungkan backend Apps Script untuk mulai mengunggah'}
-            </span>
-            <button
-              type="submit"
-              disabled={!selectedFile || uploadProgress.active}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-2xl bg-[#0071E3] text-white text-sm font-semibold hover:bg-[#0062C4] disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {uploadProgress.active ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <UploadCloud className="w-4 h-4" />
+            <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs text-slate-500">
+                Berkas asli disimpan permanen ke folder Google Drive sesuai Nama Dokumen.
+              </span>
+              <button
+                type="submit"
+                disabled={
+                  !selectedFile ||
+                  !fileDocName.trim() ||
+                  !fileCitationTitle.trim() ||
+                  uploadProgress.active
+                }
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-2xl bg-[#0071E3] text-white text-sm font-semibold hover:bg-[#0062C4] disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {uploadProgress.active ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <UploadCloud className="w-4 h-4" />
+                )}
+                {uploadProgress.active ? 'Mengunggah & Memproses...' : 'Unggah & Simpan Dokumen'}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <form onSubmit={handleLinkSourceSubmit} className="space-y-5">
+            <div>
+              <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                Tautan Sumber (Google Sheets, Google Docs, Google Slides, atau Link Web){' '}
+                <span className="text-rose-600">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                value={linkUrlInput}
+                onChange={(e) => setLinkUrlInput(e.target.value)}
+                placeholder="https://docs.google.com/spreadsheets/d/... atau https://docs.google.com/document/d/... atau https://duwd.web.id/..."
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+              />
+              {linkDetection.label && (
+                <p
+                  className={`mt-1 text-[11px] font-medium ${
+                    linkDetection.valid ? 'text-emerald-700' : 'text-amber-700'
+                  }`}
+                >
+                  {linkDetection.label}
+                </p>
               )}
-              {uploadProgress.active ? 'Memproses...' : 'Unggah & Indeks Sekarang'}
-            </button>
-          </div>
-        </form>
-
-        {/* Link External Google Sheets Form */}
-        <form
-          onSubmit={handleLinkSheetSubmit}
-          className="lg:col-span-5 ios-surface rounded-3xl p-6 sm:p-7 flex flex-col justify-between space-y-5"
-        >
-          <div className="space-y-4">
-            <div>
-              <h2 className="font-display text-lg font-bold text-slate-900">
-                Hubungkan Google Sheets Sumber
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Daftarkan tautan atau ID Google Sheets yang sudah ada (misal daftar program,
-                anggaran, atau direktori wilayah) agar bisa diperbarui kapan saja.
-              </p>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Tautan atau ID Google Sheets
-              </label>
-              <input
-                type="text"
-                value={sheetUrlInput}
-                onChange={(e) => setSheetUrlInput(e.target.value)}
-                placeholder="https://docs.google.com/spreadsheets/d/..."
-                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/90 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
-              />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                  Nama Dokumen / Sumber <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={linkDocName}
+                  onChange={(e) => setLinkDocName(e.target.value)}
+                  placeholder="Contoh: Daftar Pengurus DUWD 2026"
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-800">
+                    Judul Sitasi / Nama Sumber di WA <span className="text-rose-600">*</span>
+                  </label>
+                  {linkDocName.trim() && linkCitationTitle.trim() !== linkDocName.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setLinkCitationTitle(linkDocName.trim())}
+                      className="text-[11px] font-semibold text-[#0071E3] hover:underline cursor-pointer"
+                    >
+                      Samakan dengan Nama Dokumen
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  required
+                  value={linkCitationTitle}
+                  onChange={(e) => setLinkCitationTitle(e.target.value)}
+                  placeholder="Contoh: Data Pengurus DUWD"
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                />
+              </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Judul Dokumen Sitasi (Opsional)
-              </label>
-              <input
-                type="text"
-                value={sheetTitleInput}
-                onChange={(e) => setSheetTitleInput(e.target.value)}
-                placeholder="Kosongkan untuk memakai nama asli Spreadsheet"
-                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/90 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
-              />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Catatan Tambahan (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={linkNotesInput}
+                  onChange={(e) => setLinkNotesInput(e.target.value)}
+                  placeholder="Contoh: Diperbarui setiap rapat bulanan"
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Nama Pengunggah
+                </label>
+                <input
+                  type="text"
+                  value={uploadedBy}
+                  onChange={(e) => setUploadedBy(e.target.value)}
+                  placeholder="Admin DUWD"
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                />
+              </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Catatan Sumber (Opsional)
-              </label>
-              <input
-                type="text"
-                value={sheetNotesInput}
-                onChange={(e) => setSheetNotesInput(e.target.value)}
-                placeholder="Contoh: Matriks Rekomendasi Program Daerah"
-                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/90 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
-              />
+            <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs text-slate-500">
+                Isi Google Sheets, Google Docs, Google Slides, atau halaman web bisa dibaca ulang
+                kapan saja lewat tombol Perbarui Indeks.
+              </span>
+              <button
+                type="submit"
+                disabled={
+                  !linkUrlInput.trim() ||
+                  !linkDetection.valid ||
+                  !linkDocName.trim() ||
+                  !linkCitationTitle.trim() ||
+                  linkingSource
+                }
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-2xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {linkingSource ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Link2 className="w-4 h-4" />
+                )}
+                {linkingSource ? 'Membaca & Mengindeks...' : 'Daftarkan & Indeks Tautan'}
+              </button>
             </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={!sheetUrlInput.trim() || linkingSheet}
-            className="w-full inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-2xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap cursor-pointer"
-          >
-            {linkingSheet ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Link2 className="w-4 h-4" />
-            )}
-            {linkingSheet ? 'Membaca & Mengindeks...' : 'Daftarkan & Indeks Sheet'}
-          </button>
-        </form>
+          </form>
+        )}
       </section>
 
       {/* Document Inventory Table */}
@@ -628,19 +914,17 @@ export function DocumentsTab({
           </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-            {/* Search Input */}
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari nama atau catatan..."
+                placeholder="Cari nama, sitasi, atau catatan..."
                 className="w-full sm:w-64 min-h-[40px] pl-9 pr-3.5 py-2 rounded-xl border border-slate-200 bg-white/90 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
               />
             </div>
 
-            {/* Interactive Segmented Status Filter */}
             <div className="inline-flex items-center p-1 rounded-xl bg-slate-100/90 self-start">
               {(['ALL', 'ACTIVE', 'INACTIVE'] as const).map((st) => (
                 <button
@@ -667,8 +951,7 @@ export function DocumentsTab({
               Hubungkan Google Apps Script untuk Melihat Dokumen
             </p>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              Daftar dokumen dibaca langsung dari tab Documents pada Google Sheets Anda tanpa data
-              tiruan.
+              Daftar dokumen dibaca langsung dari Google Sheets Anda tanpa data tiruan.
             </p>
             <button
               type="button"
@@ -691,139 +974,230 @@ export function DocumentsTab({
             {filteredDocs.map((doc) => {
               const isBusy = busyDocId === doc.doc_id;
               const isConfirmingDelete = confirmDeleteId === doc.doc_id;
-              const safeUrl = safeHttpsUrl(doc.drive_url);
+              const isEditing = editingDocId === doc.doc_id;
+              const safeUrl = safeExternalUrl(doc.drive_url);
 
               return (
-                <div
-                  key={doc.doc_id}
-                  className="py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-                >
-                  <div className="min-w-0 flex items-start gap-3.5">
-                    {doc.source_mode === 'google_sheet_link' ? (
-                      <FileSpreadsheet className="w-5 h-5 text-emerald-700 mt-0.5 shrink-0" />
-                    ) : (
-                      <FileText className="w-5 h-5 text-[#0071E3] mt-0.5 shrink-0" />
-                    )}
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                        <p className="text-sm font-semibold text-slate-900 break-words">
-                          {doc.file_name}
-                        </p>
-                        {safeUrl && (
-                          <a
-                            href={safeUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-xs font-medium text-[#0071E3] hover:underline whitespace-nowrap"
-                          >
-                            Buka di Drive
-                            <ExternalLink className="w-3 h-3" />
-                          </a>
-                        )}
-                      </div>
-                      {/* Clean Unboxed Metadata (Zero-Pill Discipline) */}
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 tabular-nums">
-                        <span
-                          className={`inline-flex items-center gap-1 font-semibold ${
-                            doc.status === 'ACTIVE' ? 'text-emerald-700' : 'text-slate-500'
-                          }`}
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          {doc.status === 'ACTIVE' ? 'Aktif' : 'Nonaktif'}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono">{doc.file_type}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{doc.total_chunks} bagian terindeks</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono">{doc.uploaded_at_wita}</span>
-                        {doc.uploaded_by && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>{doc.uploaded_by}</span>
-                          </>
-                        )}
-                      </div>
-                      {doc.notes && (
-                        <p className="mt-1 text-xs text-slate-600">{doc.notes}</p>
-                      )}
-                    </div>
-                  </div>
+                <div key={doc.doc_id} className="py-4 space-y-3">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="min-w-0 flex items-start gap-3.5">
+                      {renderSourceIcon(doc)}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <p className="text-sm font-semibold text-slate-900 break-words">
+                            {doc.file_name}
+                          </p>
+                          {safeUrl && (
+                            <a
+                              href={safeUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[#0071E3] hover:underline whitespace-nowrap"
+                            >
+                              {getExternalLinkLabel(doc)}
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
 
-                  {/* Row Actions */}
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {doc.source_mode === 'google_sheet_link' && (
+                        <p className="mt-0.5 text-xs text-slate-700">
+                          Judul Sitasi WA:{' '}
+                          <strong className="font-semibold text-slate-900">
+                            {doc.citation_title || doc.file_name}
+                          </strong>
+                        </p>
+
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 tabular-nums">
+                          <span
+                            className={`inline-flex items-center gap-1 font-semibold ${
+                              doc.status === 'ACTIVE' ? 'text-emerald-700' : 'text-slate-500'
+                            }`}
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            {doc.status === 'ACTIVE' ? 'Aktif' : 'Nonaktif'}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono">{doc.file_type}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{doc.total_chunks} bagian terindeks</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono">{doc.uploaded_at_wita}</span>
+                          {doc.uploaded_by && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{doc.uploaded_by}</span>
+                            </>
+                          )}
+                        </div>
+                        {doc.notes && (
+                          <p className="mt-1 text-xs text-slate-600">{doc.notes}</p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Row Actions */}
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
                         disabled={isBusy}
-                        onClick={() => handleSyncSheet(doc)}
+                        onClick={() => (isEditing ? setEditingDocId(null) : startEditDocument(doc))}
+                        className={`inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-medium whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                          isEditing
+                            ? 'border-[#0071E3] bg-sky-50 text-[#0071E3]'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        {isEditing ? 'Tutup Edit' : 'Edit'}
+                      </button>
+
+                      {isLinkSourceMode(doc.source_mode) && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleSyncSource(doc)}
+                          className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0071E3]" />
+                          ) : (
+                            <RefreshCw className="w-3.5 h-3.5" />
+                          )}
+                          Perbarui Indeks
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleToggleStatus(doc)}
                         className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
                       >
                         {isBusy ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0071E3]" />
                         ) : (
-                          <RefreshCw className="w-3.5 h-3.5" />
+                          <Power className="w-3.5 h-3.5" />
                         )}
-                        Perbarui Indeks
+                        {doc.status === 'ACTIVE' ? 'Nonaktifkan' : 'Aktifkan'}
                       </button>
-                    )}
 
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => handleToggleStatus(doc)}
-                      className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
-                    >
-                      {isBusy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0071E3]" />
-                      ) : (
-                        <Power className="w-3.5 h-3.5" />
-                      )}
-                      {doc.status === 'ACTIVE' ? 'Nonaktifkan' : 'Aktifkan'}
-                    </button>
-
-                    {!isConfirmingDelete ? (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => setConfirmDeleteId(doc.doc_id)}
-                        className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border border-rose-200 bg-white text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        Hapus
-                      </button>
-                    ) : (
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      {!isConfirmingDelete ? (
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => handleConfirmDelete(doc, false)}
-                          className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                          onClick={() => {
+                            setEditingDocId(null);
+                            setConfirmDeleteId(doc.doc_id);
+                          }}
+                          className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border border-rose-200 bg-white text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
                         >
-                          {isBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                          Hapus Indeks Saja
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Hapus
                         </button>
-                        {doc.source_mode === 'drive_upload' && (
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => handleConfirmDelete(doc, true)}
-                            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl bg-rose-800 text-white text-xs font-semibold hover:bg-rose-900 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                            onClick={() => handleConfirmDelete(doc, false)}
+                            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 disabled:opacity-50 whitespace-nowrap cursor-pointer"
                           >
                             {isBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                            + Sampah Drive
+                            Hapus Indeks Saja
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="min-h-[40px] px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
-                        >
-                          Batal
-                        </button>
-                      </div>
-                    )}
+                          {doc.source_mode === 'drive_upload' && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleConfirmDelete(doc, true)}
+                              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl bg-rose-800 text-white text-xs font-semibold hover:bg-rose-900 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                            >
+                              {isBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                              + Sampah Drive
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="min-h-[40px] px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
+
+                  {/* Inline Edit Form per Document */}
+                  {isEditing && (
+                    <div className="rounded-2xl border border-sky-200/80 bg-sky-50/40 p-4 space-y-3">
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Nama Dokumen <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={editDocName}
+                            onChange={(e) => setEditDocName(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Judul Sitasi di WA <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={editCitationTitle}
+                            onChange={(e) => setEditCitationTitle(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                            Catatan (Opsional)
+                          </label>
+                          <input
+                            type="text"
+                            value={editNotes}
+                            onChange={(e) => setEditNotes(e.target.value)}
+                            className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-slate-500">
+                          {doc.source_mode === 'drive_upload'
+                            ? 'Perubahan Nama Dokumen juga mengganti nama berkas asli di Google Drive.'
+                            : 'Perubahan langsung memperbarui nama sumber & judul sitasi di seluruh indeks.'}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingDocId(null)}
+                            className="inline-flex items-center gap-1 min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-medium text-slate-600 hover:bg-white cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            Batal
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy || !editDocName.trim() || !editCitationTitle.trim()}
+                            onClick={() => handleSaveEditDocument(doc)}
+                            className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-1.5 rounded-xl bg-[#0071E3] text-white text-xs font-semibold hover:bg-[#0062C4] disabled:opacity-50 cursor-pointer"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Check className="w-3.5 h-3.5" />
+                            )}
+                            Simpan Perubahan
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}

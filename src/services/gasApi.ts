@@ -290,6 +290,9 @@ export async function uploadDocumentToGas(
   adminToken: string,
   params: {
     fileName: string;
+    originalFileName?: string;
+    documentName: string;
+    citationTitle: string;
     mimeType: string;
     base64Data: string;
     folderId?: string;
@@ -305,6 +308,30 @@ export async function uploadDocumentToGas(
   return { record: res.data, dashboard };
 }
 
+export async function linkExternalSource(
+  webAppUrl: string,
+  adminToken: string,
+  params: {
+    sourceUrl: string;
+    documentName: string;
+    citationTitle: string;
+    notes?: string;
+    uploadedBy?: string;
+  }
+): Promise<{ record: DocumentRecord; dashboard: DashboardPayload }> {
+  const res = await postGasAction<DocumentRecord>(
+    webAppUrl,
+    adminToken,
+    'linkExternalSource',
+    params
+  );
+  const dashboard = res.dashboard || (await fetchDashboard(webAppUrl, adminToken));
+  if (!res.data) {
+    throw new Error('Gagal menautkan sumber.');
+  }
+  return { record: res.data, dashboard };
+}
+
 export async function linkExternalGoogleSheet(
   webAppUrl: string,
   adminToken: string,
@@ -315,12 +342,27 @@ export async function linkExternalGoogleSheet(
     uploadedBy?: string;
   }
 ): Promise<{ record: DocumentRecord; dashboard: DashboardPayload }> {
-  const res = await postGasAction<DocumentRecord>(webAppUrl, adminToken, 'linkGoogleSheet', params);
-  const dashboard = res.dashboard || (await fetchDashboard(webAppUrl, adminToken));
-  if (!res.data) {
-    throw new Error('Gagal menautkan Google Sheets.');
+  return linkExternalSource(webAppUrl, adminToken, {
+    sourceUrl: params.sheetUrlOrId,
+    documentName: params.title || 'Google Sheets DUWD',
+    citationTitle: params.title || 'Google Sheets DUWD',
+    notes: params.notes,
+    uploadedBy: params.uploadedBy,
+  });
+}
+
+export async function updateDocumentRecord(
+  webAppUrl: string,
+  adminToken: string,
+  params: {
+    doc_id: string;
+    documentName: string;
+    citationTitle: string;
+    notes?: string;
   }
-  return { record: res.data, dashboard };
+): Promise<DashboardPayload> {
+  const res = await postGasAction(webAppUrl, adminToken, 'updateDocument', params);
+  return res.dashboard || fetchDashboard(webAppUrl, adminToken);
 }
 
 export async function syncExternalGoogleSheet(

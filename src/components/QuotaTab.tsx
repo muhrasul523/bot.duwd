@@ -212,7 +212,9 @@ export function QuotaTab({
             {/* Request Quota */}
             <section className="ios-surface rounded-3xl p-5 flex flex-col justify-between gap-3">
               <div>
-                <p className="text-xs font-medium text-slate-500">Sisa Kuota Request Hari Ini</p>
+                <p className="text-xs font-medium text-slate-500">
+                  Sisa Kuota Request Hari Ini (Total Pool)
+                </p>
                 <p className="mt-1.5 font-display text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums">
                   {formatNum(quota.todayRemainingRequests)}
                   <span className="text-sm font-medium text-slate-500 ml-1">req</span>
@@ -221,6 +223,11 @@ export function QuotaTab({
                   Terpakai {formatNum(quota.todayRequestsTotal)} / {formatNum(quota.dailyRequestLimit)}{' '}
                   ({quota.todayRequestUsagePct}%)
                 </p>
+                {(quota.activeApiKeysCount ?? 1) > 1 && quota.perKeyDailyRequestLimit && (
+                  <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                    {quota.activeApiKeysCount} kunci aktif × {formatNum(quota.perKeyDailyRequestLimit)} req/kunci
+                  </p>
+                )}
               </div>
               <div className="w-full h-2 rounded-full bg-slate-200/80 overflow-hidden">
                 <div
@@ -233,7 +240,9 @@ export function QuotaTab({
             {/* Token Quota */}
             <section className="ios-surface rounded-3xl p-5 flex flex-col justify-between gap-3">
               <div>
-                <p className="text-xs font-medium text-slate-500">Sisa Estimasi Token Hari Ini</p>
+                <p className="text-xs font-medium text-slate-500">
+                  Sisa Estimasi Token Hari Ini (Total Pool)
+                </p>
                 <p className="mt-1.5 font-display text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums">
                   {formatNum(quota.todayRemainingTokens)}
                 </p>
@@ -241,6 +250,11 @@ export function QuotaTab({
                   In {formatNum(quota.todayInputTokens)} · Out {formatNum(quota.todayOutputTokens)} (
                   {quota.todayTokenUsagePct}%)
                 </p>
+                {(quota.activeApiKeysCount ?? 1) > 1 && quota.perKeyDailyTokenLimit && (
+                  <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                    {quota.activeApiKeysCount} kunci aktif × {formatNum(quota.perKeyDailyTokenLimit)} tok/kunci
+                  </p>
+                )}
               </div>
               <div className="w-full h-2 rounded-full bg-slate-200/80 overflow-hidden">
                 <div
@@ -355,6 +369,23 @@ export function QuotaTab({
                         : `${quota.readyApiKeysCount ?? 0} siap pakai`}
                     </dd>
                   </div>
+                  {quota.lastUsageTx && (
+                    <div className="py-2.5 flex items-start justify-between gap-4">
+                      <dt className="text-slate-500 shrink-0">Pesan WA Terakhir</dt>
+                      <dd className="text-right text-xs text-slate-800 tabular-nums">
+                        <span className="font-semibold text-slate-900">
+                          In {formatNum(quota.lastUsageTx.inputTokens)} · Out{' '}
+                          {formatNum(quota.lastUsageTx.outputTokens)} · Total{' '}
+                          {formatNum(quota.lastUsageTx.totalTokens)} tok
+                        </span>
+                        {quota.lastUsageTx.trigger && (
+                          <span className="block text-[11px] text-slate-500 mt-0.5 break-words">
+                            {quota.lastUsageTx.trigger}
+                          </span>
+                        )}
+                      </dd>
+                    </div>
+                  )}
                 </dl>
               </div>
 

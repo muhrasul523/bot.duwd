@@ -13,14 +13,15 @@ export interface SheetTabSpec {
 export const GOOGLE_SHEETS_SCHEMA: SheetTabSpec[] = [
   {
     tabName: 'Documents',
-    summary: 'Daftar master dokumen sumber yang diunggah ke Google Drive atau ditautkan dari Google Sheets.',
+    summary: 'Daftar master dokumen sumber dari unggahan Google Drive atau tautan Google Sheets, Google Docs, Google Slides, maupun Web.',
     columns: [
       { name: 'doc_id', purpose: 'ID unik dokumen', example: 'DOC-9A4F2C10' },
-      { name: 'file_name', purpose: 'Nama dokumen resmi', example: 'Pedoman_Pembinaan_Wilayah_2026.pdf' },
-      { name: 'file_type', purpose: 'Ekstensi atau tipe sumber', example: 'PDF / DOCX / XLSX / PPTX / GSHEET' },
-      { name: 'source_mode', purpose: 'Asal berkas (unggah Drive atau tautan Sheet)', example: 'drive_upload / google_sheet_link' },
+      { name: 'file_name', purpose: 'Nama dokumen / berkas tersimpan', example: 'RPKA DUWD 2027.pdf' },
+      { name: 'citation_title', purpose: 'Judul sitasi / nama sumber yang ditampilkan bot di WA', example: 'RPKA DUWD 2027' },
+      { name: 'file_type', purpose: 'Ekstensi atau tipe sumber', example: 'PDF / DOCX / XLSX / PPTX / GSHEET / GDOCS / WEB' },
+      { name: 'source_mode', purpose: 'Asal sumber (file Drive atau tautan)', example: 'drive_upload / google_sheet_link / google_docs_link / web_link' },
       { name: 'drive_file_id', purpose: 'ID berkas asli di Google Drive', example: '1AbCdEfGhIjKlMnOpQrStUv' },
-      { name: 'drive_url', purpose: 'Tautan langsung berkas di Google Drive', example: 'https://drive.google.com/file/d/...' },
+      { name: 'drive_url', purpose: 'Tautan langsung berkas atau halaman sumber', example: 'https://drive.google.com/file/d/...' },
       { name: 'folder_id', purpose: 'ID folder Drive tujuan penyimpanan', example: '1FolderIdTargetDuwd...' },
       { name: 'status', purpose: 'Status indeks (ACTIVE / INACTIVE)', example: 'ACTIVE' },
       { name: 'total_chunks', purpose: 'Jumlah halaman/slide/bagian terindeks', example: '14' },
@@ -35,8 +36,9 @@ export const GOOGLE_SHEETS_SCHEMA: SheetTabSpec[] = [
     columns: [
       { name: 'chunk_id', purpose: 'ID unik potongan teks', example: 'DOC-9A4F2C10-C4' },
       { name: 'doc_id', purpose: 'Relasi ke doc_id pada tab Documents', example: 'DOC-9A4F2C10' },
-      { name: 'file_name', purpose: 'Nama dokumen untuk sitasi langsung', example: 'Pedoman_Pembinaan_Wilayah_2026.pdf' },
-      { name: 'location_label', purpose: 'Penanda lokasi presisi untuk sitasi', example: 'Halaman 4 / Slide 7 / Sheet "Program" Baris 2-31' },
+      { name: 'file_name', purpose: 'Nama dokumen', example: 'RPKA DUWD 2027.pdf' },
+      { name: 'citation_title', purpose: 'Judul sitasi resmi yang disebut bot di WA', example: 'RPKA DUWD 2027' },
+      { name: 'location_label', purpose: 'Penanda lokasi potongan teks', example: 'Halaman 4 / Slide 7 / Bagian Web 1' },
       { name: 'chunk_order', purpose: 'Urutan potongan dalam dokumen', example: '4' },
       { name: 'content_text', purpose: 'Teks lengkap hasil ekstraksi / OCR', example: 'Pasal 12 ayat (1)...' },
       { name: 'keywords', purpose: 'Kata kunci utama terindeks otomatis', example: 'pasal, pembinaan, wilayah, program' },

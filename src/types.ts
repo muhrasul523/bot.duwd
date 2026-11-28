@@ -5,8 +5,14 @@ export type DocumentStatus = 'ACTIVE' | 'INACTIVE';
 export interface DocumentRecord {
   doc_id: string;
   file_name: string;
+  citation_title?: string;
   file_type: string;
-  source_mode: 'drive_upload' | 'google_sheet_link';
+  source_mode:
+    | 'drive_upload'
+    | 'google_sheet_link'
+    | 'google_docs_link'
+    | 'google_slides_link'
+    | 'web_link';
   drive_file_id: string;
   drive_url: string;
   folder_id: string;
@@ -57,8 +63,20 @@ export interface QuotaUsageRecord {
   last_updated_wita: string;
 }
 
+export interface LastUsageTx {
+  trigger: string;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  model: string;
+  keyLabel: string;
+  timestampWita: string;
+}
+
 export interface QuotaSummary {
   todayWita: string;
+  perKeyDailyRequestLimit?: number;
+  perKeyDailyTokenLimit?: number;
   dailyRequestLimit: number;
   dailyTokenLimit: number;
   todayRequestsTotal: number;
@@ -84,6 +102,7 @@ export interface QuotaSummary {
   readyApiKeysCount?: number;
   activeApiKeysCount?: number;
   totalApiKeysCount?: number;
+  lastUsageTx?: LastUsageTx | null;
 }
 
 export interface ApiKeyRecord {
@@ -165,6 +184,7 @@ export interface BotSettings {
   quota_low_threshold_pct?: string;
   quota_check_keywords?: string;
   quota_exhausted_message?: string;
+  access_restriction_enabled?: string;
   super_admin_numbers?: string;
   admin_numbers?: string;
   admin_directory_sheet_url?: string;

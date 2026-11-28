@@ -85,6 +85,7 @@ const EMPTY_SETTINGS: BotSettings = {
   quota_check_keywords: 'cek kuota, status kuota, sisa kuota',
   quota_exhausted_message:
     'Mohon maaf, DUWD - WA BOT sedang beristirahat sementara karena batas layanan harian telah tercapai. Insya Allah aktif kembali pada {reset_wita}. Terima kasih atas pengertiannya.',
+  access_restriction_enabled: 'true',
   super_admin_numbers: '',
   admin_numbers: '',
   admin_directory_sheet_url: '',
@@ -769,9 +770,60 @@ export function SettingsDeployTab({
         </form>
       )}
 
-      {/* SUB-TAB 3: AKSES & BATASAN (3-TIER VALIDATION) */}
+      {/* SUB-TAB 3: AKSES & BATASAN (3-TIER VALIDATION + MASTER TOGGLE) */}
       {category === 'access' && (
         <form onSubmit={handleSaveSettings} className="space-y-6">
+          {/* Sakelar Utama: Aktifkan / Nonaktifkan Pembatasan Peran */}
+          <section className="ios-surface rounded-3xl p-6 sm:p-7 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  Mode Pembatasan Penanya (Admin &amp; Publik)
+                </h2>
+                <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
+                  {(form.access_restriction_enabled || 'true').toLowerCase() !== 'false'
+                    ? 'Aktif — Pembatasan 3 tingkat berlaku (Super Admin penuh, Pengurus DUWD menengah, Publik hemat kata & jeda). Setiap jawaban tetap utuh tanpa terpotong di tengah kalimat.'
+                    : 'Nonaktif (Mode Terbuka) — Seluruh penanya umum bebas dari pembatasan kata, jeda, dan frekuensi sehingga selalu mendapat jawaban penuh.'}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={(form.access_restriction_enabled || 'true').toLowerCase() !== 'false'}
+                onClick={() =>
+                  setForm({
+                    ...form,
+                    access_restriction_enabled:
+                      (form.access_restriction_enabled || 'true').toLowerCase() !== 'false'
+                        ? 'false'
+                        : 'true',
+                  })
+                }
+                className={`inline-flex items-center gap-3 min-h-[44px] px-4 py-2 rounded-2xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  (form.access_restriction_enabled || 'true').toLowerCase() !== 'false'
+                    ? 'border-[#0071E3] bg-[#0071E3] text-white'
+                    : 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                }`}
+              >
+                <span
+                  className={`w-2.5 h-2.5 rounded-full ${
+                    (form.access_restriction_enabled || 'true').toLowerCase() !== 'false'
+                      ? 'bg-white'
+                      : 'bg-emerald-600'
+                  }`}
+                />
+                {(form.access_restriction_enabled || 'true').toLowerCase() !== 'false'
+                  ? 'Pembatasan Aktif (Klik untuk Buka Penuh)'
+                  : 'Mode Terbuka Tanpa Batasan (Klik untuk Aktifkan Batasan)'}
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Setelah mengubah sakelar ini, klik tombol <strong>Simpan Pengaturan</strong> di bawah
+              agar langsung berlaku di WhatsApp.
+            </p>
+          </section>
+
           {/* Tier 1: Super Admin */}
           <section className="ios-surface rounded-3xl p-6 sm:p-7 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1156,7 +1208,7 @@ export function SettingsDeployTab({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Target Batas Permintaan / Hari
+                Target Permintaan / Hari (per API Key)
               </label>
               <input
                 type="number"
@@ -1166,11 +1218,21 @@ export function SettingsDeployTab({
                 onChange={(e) => setForm({ ...form, quota_daily_limit_requests: e.target.value })}
                 className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
               />
+              <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                Total pool ({Math.max(1, dashboard?.apiKeyPool?.activeKeys || 1)} kunci aktif):{' '}
+                <strong className="text-slate-800">
+                  {(
+                    (parseInt(form.quota_daily_limit_requests || '250', 10) || 250) *
+                    Math.max(1, dashboard?.apiKeyPool?.activeKeys || 1)
+                  ).toLocaleString('id-ID')}{' '}
+                  req/hari
+                </strong>
+              </p>
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Target Batas Token / Hari
+                Target Token / Hari (per API Key)
               </label>
               <input
                 type="number"
@@ -1181,6 +1243,16 @@ export function SettingsDeployTab({
                 onChange={(e) => setForm({ ...form, quota_daily_limit_tokens: e.target.value })}
                 className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
               />
+              <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                Total pool ({Math.max(1, dashboard?.apiKeyPool?.activeKeys || 1)} kunci aktif):{' '}
+                <strong className="text-slate-800">
+                  {(
+                    (parseInt(form.quota_daily_limit_tokens || '250000', 10) || 250000) *
+                    Math.max(1, dashboard?.apiKeyPool?.activeKeys || 1)
+                  ).toLocaleString('id-ID')}{' '}
+                  token/hari
+                </strong>
+              </p>
             </div>
           </div>
 
