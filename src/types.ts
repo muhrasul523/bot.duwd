@@ -79,6 +79,48 @@ export interface QuotaSummary {
   adminGroupId: string;
   quotaNotifyEnabled: boolean;
   quotaNotifyMode: string;
+  activeKeyLabel?: string;
+  activeKeySlot?: number;
+  readyApiKeysCount?: number;
+  activeApiKeysCount?: number;
+  totalApiKeysCount?: number;
+}
+
+export interface ApiKeyRecord {
+  key_id: string;
+  label: string;
+  key_masked: string;
+  priority: number;
+  status: 'ACTIVE' | 'INACTIVE';
+  health_state: 'READY' | 'COOLDOWN' | 'INVALID' | 'DISABLED';
+  cooldown_until_ms: number;
+  cooldown_until_wita: string;
+  usage_today: number;
+  usage_date_wita: string;
+  total_requests: number;
+  total_429: number;
+  last_used_wita: string;
+  last_error: string;
+  notes: string;
+  updated_at_wita: string;
+  is_env_fallback?: boolean;
+  is_currently_active?: boolean;
+}
+
+export interface ApiKeyPoolSummary {
+  totalKeys: number;
+  activeKeys: number;
+  readyKeys: number;
+  cooldownKeys: number;
+  invalidKeys: number;
+  inactiveKeys: number;
+  hasEnvFallback: boolean;
+  currentActiveKeyId: string;
+  currentActiveKeySlot: number;
+  currentActiveKeyLabel: string;
+  currentActiveKeyMasked: string;
+  currentActiveModel: string;
+  lastSwitchedWita: string;
 }
 
 export interface LastWebhookDiagnostic {
@@ -102,6 +144,7 @@ export interface BotSettings {
   drive_folder_id: string;
   drive_folder_url: string;
   gemini_model: string;
+  gemini_fallback_model?: string;
   rate_limit_max_requests: string;
   rate_limit_window_minutes: string;
   rate_limit_cooldown_seconds: string;
@@ -167,6 +210,8 @@ export interface DashboardPayload {
   quotaSummary?: QuotaSummary;
   quotaHistory?: QuotaUsageRecord[];
   lastWebhook?: LastWebhookDiagnostic | null;
+  apiKeys?: ApiKeyRecord[];
+  apiKeyPool?: ApiKeyPoolSummary;
 }
 
 export interface UploadProgressState {

@@ -34,6 +34,7 @@ var SHEET_NAMES = {
   RATE_LIMIT: 'RateLimit',
   SETTINGS: 'Settings',
   QUOTA_USAGE: 'QuotaUsage',
+  API_KEYS: 'ApiKeys',
 };
 
 var SHEET_SCHEMAS = {
@@ -105,6 +106,24 @@ var SHEET_SCHEMAS = {
     'wa_messages_sent',
     'last_updated_wita',
   ],
+  ApiKeys: [
+    'key_id',
+    'label',
+    'key_masked',
+    'priority',
+    'status',
+    'health_state',
+    'cooldown_until_ms',
+    'cooldown_until_wita',
+    'usage_today',
+    'usage_date_wita',
+    'total_requests',
+    'total_429',
+    'last_used_wita',
+    'last_error',
+    'notes',
+    'updated_at_wita',
+  ],
 };
 
 var DEFAULT_SETTINGS = [
@@ -126,7 +145,12 @@ var DEFAULT_SETTINGS = [
   {
     key: 'gemini_model',
     value: 'gemini-2.5-flash',
-    description: 'Model Gemini untuk analisis tanya-jawab (Rekomendasi Free Tier: gemini-2.5-flash, gemini-3-flash-preview, gemini-2.5-flash-lite).',
+    description: 'Model Gemini utama untuk analisis tanya-jawab (Rekomendasi Free Tier: gemini-2.5-flash, gemini-3-flash-preview, gemini-2.5-flash-lite).',
+  },
+  {
+    key: 'gemini_fallback_model',
+    value: '',
+    description: 'Opsional: Model Gemini cadangan bila model utama tidak tersedia atau limit 0 pada API Key aktif.',
   },
   {
     key: 'rate_limit_max_requests',
@@ -989,12 +1013,17 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
         });
 
         try {
+          var exhaustedPool = getApiKeyPoolState_(ss).summary;
           sendLowQuotaShortAlert_(
             ss,
             settings,
-            '*PERINGATAN KUOTA DUWD - WA BOT*\n*Kuota layanan hari ini telah habis. Layanan sedang beristirahat hingga sekitar ' +
+            '*PERINGATAN KUOTA DUWD - WA BOT*\n' +
+              '*Seluruh ' +
+              exhaustedPool.activeKeys +
+              ' API Key aktif di pool sedang mencapai batas kuota (0 Ready).*\n' +
+              '*Layanan sedang beristirahat sementara hingga sekitar ' +
               resetWita +
-              '.*',
+              ' atau tambahkan API Key cadangan baru di portal.*',
             'exhausted'
           );
         } catch (alertErr) {}
@@ -2200,6 +2229,31 @@ function handleAdminAction_(payload, queryParams) {
     });
   }
 
+  if (action === 'addApiKey') {
+    var addedKey = handleAddApiKey_(ss, payload);
+    return jsonResponse_({ ok: true, data: addedKey, dashboard: buildDashboardPayload_(ss) });
+  }
+
+  if (action === 'toggleApiKeyStatus') {
+    var toggledKey = handleToggleApiKeyStatus_(ss, payload.key_id, payload.status);
+    return jsonResponse_({ ok: true, data: toggledKey, dashboard: buildDashboardPayload_(ss) });
+  }
+
+  if (action === 'reorderApiKey') {
+    var reorderedKey = handleReorderApiKey_(ss, payload.key_id, payload.direction);
+    return jsonResponse_({ ok: true, data: reorderedKey, dashboard: buildDashboardPayload_(ss) });
+  }
+
+  if (action === 'resetApiKeyCooldown') {
+    var resetKey = handleResetApiKeyCooldown_(ss, payload.key_id);
+    return jsonResponse_({ ok: true, data: resetKey, dashboard: buildDashboardPayload_(ss) });
+  }
+
+  if (action === 'deleteApiKey') {
+    var deletedKey = handleDeleteApiKey_(ss, payload.key_id);
+    return jsonResponse_({ ok: true, data: deletedKey, dashboard: buildDashboardPayload_(ss) });
+  }
+
   throw new Error('Aksi tidak dikenali: ' + action);
 }
 
@@ -2271,6 +2325,14 @@ function buildDashboardPayload_(ss) {
     } catch (e) {}
   }
 
+  var apiKeyPoolState = getApiKeyPoolState_(ss);
+  var enrichedQuotaSummary = quotaData.summary;
+  enrichedQuotaSummary.activeKeyLabel = apiKeyPoolState.summary.currentActiveKeyLabel;
+  enrichedQuotaSummary.activeKeySlot = apiKeyPoolState.summary.currentActiveKeySlot;
+  enrichedQuotaSummary.readyApiKeysCount = apiKeyPoolState.summary.readyKeys;
+  enrichedQuotaSummary.activeApiKeysCount = apiKeyPoolState.summary.activeKeys;
+  enrichedQuotaSummary.totalApiKeysCount = apiKeyPoolState.summary.totalKeys;
+
   return {
     summary: {
       totalDocuments: docs.length,
@@ -2300,9 +2362,11 @@ function buildDashboardPayload_(ss) {
     logs: cleanLogs,
     rateLimits: cleanRateLimits,
     settings: settings,
-    quotaSummary: quotaData.summary,
+    quotaSummary: enrichedQuotaSummary,
     quotaHistory: quotaData.history,
     lastWebhook: lastWebhook,
+    apiKeys: apiKeyPoolState.keys,
+    apiKeyPool: apiKeyPoolState.summary,
   };
 }
 
@@ -3119,13 +3183,12 @@ function resolveActiveGeminiModel_(rawModel) {
   return retiredMap[cleaned] || cleaned || 'gemini-2.5-flash';
 }
 
-function buildModelFallbackChain_(primaryModel) {
-  var candidates = [
-    resolveActiveGeminiModel_(primaryModel),
-    'gemini-2.5-flash',
-    'gemini-3-flash-preview',
-    'gemini-2.5-flash-lite',
-  ];
+function buildModelFallbackChain_(primaryModel, configuredFallbackModel) {
+  var candidates = [resolveActiveGeminiModel_(primaryModel)];
+  if (configuredFallbackModel && String(configuredFallbackModel).trim()) {
+    candidates.push(resolveActiveGeminiModel_(configuredFallbackModel));
+  }
+  candidates.push('gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-2.5-flash-lite');
   var unique = [];
   candidates.forEach(function (m) {
     if (m && unique.indexOf(m) === -1) {
@@ -3135,29 +3198,692 @@ function buildModelFallbackChain_(primaryModel) {
   return unique;
 }
 
-function executeGeminiRequest_(modelName, payloadObj) {
+/**
+ * ============================================================================
+ * 8A. MANAJEMEN MULTI-API-KEY POOL (ApiKeys Tab + Script Properties Aman)
+ * ============================================================================
+ * Nilai kunci rahasia asli HANYA disimpan di PropertiesService (Script Properties)
+ * dengan prefix GEMINI_KEY_VAL_<key_id>. Tab ApiKeys hanya menyimpan metadata,
+ * urutan prioritas, status limit, dan tampilan tersamarkan (AIzaSy••••••xxxx).
+ */
+
+var API_KEY_PROP_PREFIX = 'GEMINI_KEY_VAL_';
+var ACTIVE_KEY_META_PROP = 'DUWD_ACTIVE_KEY_META';
+
+function maskApiKey_(rawKey) {
+  var s = String(rawKey || '').trim();
+  if (!s) return '';
+  if (s.length <= 10) return s.slice(0, 3) + '••••••';
+  return s.slice(0, 6) + '••••••' + s.slice(-4);
+}
+
+function sanitizeApiError_(errText) {
+  return String(errText || '')
+    .replace(/AIza[0-9A-Za-z_-]{12,}/g, 'AIza••••(disembunyikan)')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 260);
+}
+
+function formatApiKeyOrdinalId_(slotNum) {
+  var n = Number(slotNum) || 1;
+  if (n === 1) return 'API Key #1 (Utama)';
+  if (n === 2) return 'API Key #2 (Kedua)';
+  if (n === 3) return 'API Key #3 (Ketiga)';
+  return 'API Key #' + n;
+}
+
+function formatApiKeyDisplayTitle_(slotNum, label) {
+  var base = formatApiKeyOrdinalId_(slotNum);
+  var cleanLabel = String(label || '').trim();
+  if (!cleanLabel) return base;
+  return base + ' — ' + cleanLabel;
+}
+
+function loadActiveKeyMeta_() {
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(ACTIVE_KEY_META_PROP);
+    if (raw) return JSON.parse(raw);
+  } catch (e) {}
+  return null;
+}
+
+function saveActiveKeyMeta_(metaObj) {
+  try {
+    PropertiesService.getScriptProperties().setProperty(
+      ACTIVE_KEY_META_PROP,
+      JSON.stringify(metaObj || {})
+    );
+  } catch (e) {}
+}
+
+/**
+ * Membaca seluruh pool API Key (dari tab ApiKeys + kunci bawaan Script Properties bila ada).
+ * Mengembalikan:
+ * - keys: daftar aman untuk frontend (HANYA key_masked, tanpa nilai kunci asli)
+ * - candidates: daftar internal berurut prioritas dengan rawKey (khusus eksekusi server)
+ * - summary: ringkasan jumlah Ready/Cooldown/Active + API Key aktif terakhir
+ */
+function getApiKeyPoolState_(ss) {
   var props = PropertiesService.getScriptProperties();
-  var apiKey = (props.getProperty('GEMINI_API_KEY') || '').trim();
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY belum diatur pada Script Properties di Google Apps Script.');
+  var sheet = ensureSheetHeaders_(ss, SHEET_NAMES.API_KEYS, SHEET_SCHEMAS.ApiKeys);
+  var rows = readSheetObjects_(sheet);
+  var nowMs = Date.now();
+  var today = formatDateWita_(new Date());
+  var activeMeta = loadActiveKeyMeta_();
+
+  rows.sort(function (a, b) {
+    return (Number(a.priority) || 9999) - (Number(b.priority) || 9999);
+  });
+
+  var keys = [];
+  var candidates = [];
+  var seenHashes = {};
+
+  rows.forEach(function (row, idx) {
+    var keyId = String(row.key_id || '').trim();
+    if (!keyId) return;
+
+    var rawKey = (props.getProperty(API_KEY_PROP_PREFIX + keyId) || '').trim();
+    if (rawKey) {
+      seenHashes[shortHash_(rawKey)] = true;
+    }
+
+    var manualStatus = String(row.status || 'ACTIVE').toUpperCase() === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE';
+    var storedHealth = String(row.health_state || 'READY').toUpperCase();
+    var cooldownUntilMs = Number(row.cooldown_until_ms) || 0;
+    var cooldownUntilWita = String(row.cooldown_until_wita || '').trim();
+    var usageDate = normalizeDateWitaValue_(row.usage_date_wita);
+    var usageToday = usageDate === today ? Number(row.usage_today) || 0 : 0;
+
+    var effectiveHealth = storedHealth;
+    if (manualStatus === 'INACTIVE') {
+      effectiveHealth = 'DISABLED';
+    } else if (!rawKey) {
+      effectiveHealth = 'INVALID';
+    } else if (storedHealth === 'COOLDOWN') {
+      if (cooldownUntilMs <= nowMs) {
+        effectiveHealth = 'READY';
+        cooldownUntilMs = 0;
+        cooldownUntilWita = '';
+      }
+    } else if (storedHealth !== 'INVALID') {
+      effectiveHealth = 'READY';
+    }
+
+    var slotNum = idx + 1;
+    var masked = String(row.key_masked || '').trim() || maskApiKey_(rawKey);
+    var isCurrent = Boolean(activeMeta && activeMeta.keyId === keyId);
+
+    var safeRecord = {
+      key_id: keyId,
+      label: String(row.label || 'API Key ' + slotNum).trim(),
+      key_masked: masked,
+      priority: slotNum,
+      status: manualStatus,
+      health_state: effectiveHealth,
+      cooldown_until_ms: cooldownUntilMs,
+      cooldown_until_wita: cooldownUntilWita,
+      usage_today: usageToday,
+      usage_date_wita: today,
+      total_requests: Number(row.total_requests) || 0,
+      total_429: Number(row.total_429) || 0,
+      last_used_wita: String(row.last_used_wita || '').trim(),
+      last_error: String(row.last_error || '').trim(),
+      notes: String(row.notes || '').trim(),
+      updated_at_wita: String(row.updated_at_wita || '').trim(),
+      is_env_fallback: false,
+      is_currently_active: isCurrent,
+    };
+    keys.push(safeRecord);
+
+    if (manualStatus === 'ACTIVE' && rawKey && effectiveHealth !== 'INVALID') {
+      candidates.push({
+        keyId: keyId,
+        rowNumber: row._rowNumber,
+        slot: slotNum,
+        label: safeRecord.label,
+        masked: masked,
+        rawKey: rawKey,
+        isReady: effectiveHealth === 'READY',
+        cooldownUntilMs: cooldownUntilMs,
+        usageToday: usageToday,
+        totalRequests: safeRecord.total_requests,
+        total429: safeRecord.total_429,
+        isEnvFallback: false,
+      });
+    }
+  });
+
+  // Kunci bawaan GEMINI_API_KEY di Script Properties tetap didukung otomatis sebagai cadangan/utama
+  var envKey = (props.getProperty('GEMINI_API_KEY') || '').trim();
+  var hasEnvFallback = false;
+  if (envKey && !seenHashes[shortHash_(envKey)]) {
+    hasEnvFallback = true;
+    var envSlot = keys.length + 1;
+    var envCooldownUntil = 0;
+    try {
+      envCooldownUntil = Number(CacheService.getScriptCache().get('duwd_env_key_cd_ms') || '0') || 0;
+    } catch (e) {}
+    var envIsReady = envCooldownUntil <= nowMs;
+    var envMasked = maskApiKey_(envKey);
+    var envLabel = keys.length === 0 ? 'Kunci Utama (Script Properties)' : 'Cadangan Bawaan (Script Properties)';
+    var envIsCurrent = Boolean(
+      (activeMeta && activeMeta.keyId === 'ENV_DEFAULT') || (!activeMeta && keys.length === 0)
+    );
+
+    keys.push({
+      key_id: 'ENV_DEFAULT',
+      label: envLabel,
+      key_masked: envMasked,
+      priority: envSlot,
+      status: 'ACTIVE',
+      health_state: envIsReady ? 'READY' : 'COOLDOWN',
+      cooldown_until_ms: envIsReady ? 0 : envCooldownUntil,
+      cooldown_until_wita: envIsReady ? '' : formatWita_(new Date(envCooldownUntil)),
+      usage_today: 0,
+      usage_date_wita: today,
+      total_requests: 0,
+      total_429: 0,
+      last_used_wita: activeMeta && activeMeta.keyId === 'ENV_DEFAULT' ? activeMeta.switchedAtWita || '' : '',
+      last_error: '',
+      notes: 'Tersimpan otomatis di Script Properties (GEMINI_API_KEY)',
+      updated_at_wita: '',
+      is_env_fallback: true,
+      is_currently_active: envIsCurrent,
+    });
+
+    candidates.push({
+      keyId: 'ENV_DEFAULT',
+      rowNumber: 0,
+      slot: envSlot,
+      label: envLabel,
+      masked: envMasked,
+      rawKey: envKey,
+      isReady: envIsReady,
+      cooldownUntilMs: envIsReady ? 0 : envCooldownUntil,
+      usageToday: 0,
+      totalRequests: 0,
+      total429: 0,
+      isEnvFallback: true,
+    });
   }
 
-  var modelsToTry = buildModelFallbackChain_(modelName);
+  var activeKeys = 0;
+  var readyKeys = 0;
+  var cooldownKeys = 0;
+  var invalidKeys = 0;
+  var inactiveKeys = 0;
+
+  keys.forEach(function (k) {
+    if (k.status === 'INACTIVE') {
+      inactiveKeys++;
+    } else {
+      activeKeys++;
+      if (k.health_state === 'READY') readyKeys++;
+      else if (k.health_state === 'COOLDOWN') cooldownKeys++;
+      else if (k.health_state === 'INVALID') invalidKeys++;
+    }
+  });
+
+  // Tentukan kunci aktif yang ditampilkan (ambil dari activeMeta bila masih ada di daftar, atau kunci Ready teratas)
+  var currentKeyRecord = null;
+  if (activeMeta && activeMeta.keyId) {
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i].key_id === activeMeta.keyId && keys[i].status === 'ACTIVE') {
+        currentKeyRecord = keys[i];
+        break;
+      }
+    }
+  }
+  if (!currentKeyRecord) {
+    for (var j = 0; j < keys.length; j++) {
+      if (keys[j].status === 'ACTIVE' && keys[j].health_state === 'READY') {
+        currentKeyRecord = keys[j];
+        break;
+      }
+    }
+  }
+  if (!currentKeyRecord && keys.length > 0) {
+    currentKeyRecord = keys[0];
+  }
+
+  if (currentKeyRecord) {
+    keys.forEach(function (k) {
+      k.is_currently_active = k.key_id === currentKeyRecord.key_id;
+    });
+  }
+
+  return {
+    keys: keys,
+    candidates: candidates,
+    summary: {
+      totalKeys: keys.length,
+      activeKeys: activeKeys,
+      readyKeys: readyKeys,
+      cooldownKeys: cooldownKeys,
+      invalidKeys: invalidKeys,
+      inactiveKeys: inactiveKeys,
+      hasEnvFallback: hasEnvFallback,
+      currentActiveKeyId: currentKeyRecord ? currentKeyRecord.key_id : '',
+      currentActiveKeySlot: currentKeyRecord ? currentKeyRecord.priority : 0,
+      currentActiveKeyLabel: currentKeyRecord
+        ? formatApiKeyDisplayTitle_(currentKeyRecord.priority, currentKeyRecord.label)
+        : 'Belum ada API Key',
+      currentActiveKeyMasked: currentKeyRecord ? currentKeyRecord.key_masked : '',
+      currentActiveModel: activeMeta && activeMeta.model ? activeMeta.model : '',
+      lastSwitchedWita: activeMeta && activeMeta.switchedAtWita ? activeMeta.switchedAtWita : '',
+    },
+  };
+}
+
+function handleAddApiKey_(ss, payload) {
+  return withScriptLock_(10000, function () {
+    var rawKey = String(payload.apiKey || '').trim();
+    var label = String(payload.label || '').trim();
+    var notes = String(payload.notes || '').trim();
+
+    if (rawKey.length < 20 || /\s/.test(rawKey) || !/^[A-Za-z0-9_-]+$/.test(rawKey)) {
+      throw new Error(
+        'Format Gemini API Key tidak valid. Pastikan salin kunci utuh dari Google AI Studio (diawali AIza...) tanpa spasi.'
+      );
+    }
+
+    var props = PropertiesService.getScriptProperties();
+    var sheet = ensureSheetHeaders_(ss, SHEET_NAMES.API_KEYS, SHEET_SCHEMAS.ApiKeys);
+    var rows = readSheetObjects_(sheet);
+    var incomingHash = shortHash_(rawKey);
+
+    // Cek duplikat terhadap seluruh kunci di pool
+    for (var i = 0; i < rows.length; i++) {
+      var existingId = String(rows[i].key_id || '').trim();
+      var existingVal = existingId ? (props.getProperty(API_KEY_PROP_PREFIX + existingId) || '').trim() : '';
+      if (existingVal && shortHash_(existingVal) === incomingHash) {
+        throw new Error('API Key ini sudah terdaftar di pool dengan label "' + rows[i].label + '".');
+      }
+    }
+
+    var maxPriority = 0;
+    rows.forEach(function (r) {
+      var p = Number(r.priority) || 0;
+      if (p > maxPriority) maxPriority = p;
+    });
+
+    var nextSlot = maxPriority + 1;
+    var keyId = 'KEY-' + Utilities.getUuid().slice(0, 8).toUpperCase();
+    var finalLabel = label || (nextSlot === 1 ? 'Project Utama' : 'Cadangan ' + (nextSlot - 1));
+    var nowWita = formatWita_(new Date());
+    var today = formatDateWita_(new Date());
+
+    // Simpan nilai rahasia HANYA di Script Properties
+    props.setProperty(API_KEY_PROP_PREFIX + keyId, rawKey);
+
+    var rowObj = {
+      key_id: keyId,
+      label: finalLabel,
+      key_masked: maskApiKey_(rawKey),
+      priority: nextSlot,
+      status: 'ACTIVE',
+      health_state: 'READY',
+      cooldown_until_ms: 0,
+      cooldown_until_wita: '',
+      usage_today: 0,
+      usage_date_wita: "'" + today,
+      total_requests: 0,
+      total_429: 0,
+      last_used_wita: '',
+      last_error: '',
+      notes: notes,
+      updated_at_wita: nowWita,
+    };
+    appendRowByHeader_(sheet, rowObj);
+    return {
+      key_id: keyId,
+      label: finalLabel,
+      key_masked: rowObj.key_masked,
+      priority: nextSlot,
+    };
+  });
+}
+
+function handleToggleApiKeyStatus_(ss, keyId, nextStatus) {
+  return withScriptLock_(10000, function () {
+    var cleanId = String(keyId || '').trim();
+    if (cleanId === 'ENV_DEFAULT') {
+      throw new Error('Kunci bawaan Script Properties dikelola dari menu Script Properties Apps Script.');
+    }
+    var desired = String(nextStatus || 'ACTIVE').toUpperCase() === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE';
+    var sheet = ensureSheetHeaders_(ss, SHEET_NAMES.API_KEYS, SHEET_SCHEMAS.ApiKeys);
+    var rows = readSheetObjects_(sheet);
+    var nowWita = formatWita_(new Date());
+
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].key_id || '').trim() === cleanId) {
+        updateRowByHeader_(sheet, rows[i]._rowNumber, {
+          status: desired,
+          health_state: desired === 'ACTIVE' ? 'READY' : 'DISABLED',
+          cooldown_until_ms: desired === 'ACTIVE' ? 0 : Number(rows[i].cooldown_until_ms) || 0,
+          cooldown_until_wita: desired === 'ACTIVE' ? '' : String(rows[i].cooldown_until_wita || ''),
+          updated_at_wita: nowWita,
+        });
+        return { key_id: cleanId, status: desired };
+      }
+    }
+    throw new Error('API Key tidak ditemukan: ' + cleanId);
+  });
+}
+
+function handleReorderApiKey_(ss, keyId, direction) {
+  return withScriptLock_(10000, function () {
+    var cleanId = String(keyId || '').trim();
+    var dir = String(direction || '').toLowerCase();
+    if (cleanId === 'ENV_DEFAULT') {
+      throw new Error('Urutan kunci bawaan Script Properties selalu menjadi cadangan terakhir.');
+    }
+    var sheet = ensureSheetHeaders_(ss, SHEET_NAMES.API_KEYS, SHEET_SCHEMAS.ApiKeys);
+    var rows = readSheetObjects_(sheet);
+    rows.sort(function (a, b) {
+      return (Number(a.priority) || 9999) - (Number(b.priority) || 9999);
+    });
+
+    var idx = -1;
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].key_id || '').trim() === cleanId) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx === -1) throw new Error('API Key tidak ditemukan.');
+
+    var targetIdx = dir === 'up' ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= rows.length) {
+      return { key_id: cleanId, unchanged: true };
+    }
+
+    var temp = rows[idx];
+    rows[idx] = rows[targetIdx];
+    rows[targetIdx] = temp;
+
+    var nowWita = formatWita_(new Date());
+    rows.forEach(function (r, newPos) {
+      updateRowByHeader_(sheet, r._rowNumber, {
+        priority: newPos + 1,
+        updated_at_wita: nowWita,
+      });
+    });
+
+    return { key_id: cleanId, newPriority: targetIdx + 1 };
+  });
+}
+
+function handleResetApiKeyCooldown_(ss, keyId) {
+  return withScriptLock_(10000, function () {
+    var cleanId = String(keyId || '').trim();
+    var sheet = ensureSheetHeaders_(ss, SHEET_NAMES.API_KEYS, SHEET_SCHEMAS.ApiKeys);
+    var rows = readSheetObjects_(sheet);
+    var nowWita = formatWita_(new Date());
+
+    if (cleanId === '__ALL__' || cleanId === 'ENV_DEFAULT') {
+      try {
+        CacheService.getScriptCache().remove('duwd_env_key_cd_ms');
+      } catch (e) {}
+      if (cleanId === 'ENV_DEFAULT') return { reset: 'ENV_DEFAULT' };
+    }
+
+    var updatedCount = 0;
+    rows.forEach(function (r) {
+      var id = String(r.key_id || '').trim();
+      if (cleanId === '__ALL__' || id === cleanId) {
+        var isActive = String(r.status || 'ACTIVE').toUpperCase() !== 'INACTIVE';
+        updateRowByHeader_(sheet, r._rowNumber, {
+          health_state: isActive ? 'READY' : 'DISABLED',
+          cooldown_until_ms: 0,
+          cooldown_until_wita: '',
+          last_error: '',
+          updated_at_wita: nowWita,
+        });
+        updatedCount++;
+      }
+    });
+
+    return { reset: cleanId, updatedCount: updatedCount };
+  });
+}
+
+function handleDeleteApiKey_(ss, keyId) {
+  return withScriptLock_(10000, function () {
+    var cleanId = String(keyId || '').trim();
+    if (cleanId === 'ENV_DEFAULT') {
+      throw new Error('Kunci bawaan Script Properties tidak dapat dihapus dari portal ini.');
+    }
+    var sheet = ensureSheetHeaders_(ss, SHEET_NAMES.API_KEYS, SHEET_SCHEMAS.ApiKeys);
+    var rows = readSheetObjects_(sheet);
+    var targetRow = null;
+
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].key_id || '').trim() === cleanId) {
+        targetRow = rows[i];
+        break;
+      }
+    }
+    if (!targetRow) throw new Error('API Key tidak ditemukan.');
+
+    sheet.deleteRow(targetRow._rowNumber);
+    try {
+      PropertiesService.getScriptProperties().deleteProperty(API_KEY_PROP_PREFIX + cleanId);
+    } catch (e) {}
+
+    // Rapikan ulang nomor prioritas 1..N
+    var remaining = readSheetObjects_(sheet);
+    remaining.sort(function (a, b) {
+      return (Number(a.priority) || 9999) - (Number(b.priority) || 9999);
+    });
+    var nowWita = formatWita_(new Date());
+    remaining.forEach(function (r, idx) {
+      updateRowByHeader_(sheet, r._rowNumber, {
+        priority: idx + 1,
+        updated_at_wita: nowWita,
+      });
+    });
+
+    return { deleted: cleanId };
+  });
+}
+
+function markApiKeySuccess_(ss, candidate, modelUsed) {
+  var nowWita = formatWita_(new Date());
+  var today = formatDateWita_(new Date());
+
+  saveActiveKeyMeta_({
+    keyId: candidate.keyId,
+    slot: candidate.slot,
+    label: candidate.label,
+    masked: candidate.masked,
+    model: modelUsed,
+    switchedAtWita: nowWita,
+  });
+
+  if (candidate.isEnvFallback || !candidate.rowNumber) {
+    try {
+      CacheService.getScriptCache().remove('duwd_env_key_cd_ms');
+    } catch (e) {}
+    return;
+  }
+
+  withScriptLock_(10000, function () {
+    var sheet = ensureSheetHeaders_(ss, SHEET_NAMES.API_KEYS, SHEET_SCHEMAS.ApiKeys);
+    var rows = readSheetObjects_(sheet);
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].key_id || '').trim() === candidate.keyId) {
+        var storedDate = normalizeDateWitaValue_(rows[i].usage_date_wita);
+        var prevToday = storedDate === today ? Number(rows[i].usage_today) || 0 : 0;
+        updateRowByHeader_(sheet, rows[i]._rowNumber, {
+          health_state: 'READY',
+          cooldown_until_ms: 0,
+          cooldown_until_wita: '',
+          usage_today: prevToday + 1,
+          usage_date_wita: "'" + today,
+          total_requests: (Number(rows[i].total_requests) || 0) + 1,
+          last_used_wita: nowWita,
+          last_error: '',
+          updated_at_wita: nowWita,
+        });
+        break;
+      }
+    }
+  });
+}
+
+function markApiKeyFailure_(ss, candidate, httpCode, errorBody) {
+  var nowMs = Date.now();
+  var nowWita = formatWita_(new Date(nowMs));
+  var lower = String(errorBody || '').toLowerCase();
+  var isQuota =
+    httpCode === 429 ||
+    lower.indexOf('resource_exhausted') !== -1 ||
+    lower.indexOf('quota') !== -1 ||
+    lower.indexOf('rate limit') !== -1;
+  var isDailyExhausted =
+    isQuota &&
+    (lower.indexOf('perday') !== -1 ||
+      lower.indexOf('per_day') !== -1 ||
+      lower.indexOf('limit: 0') !== -1 ||
+      lower.indexOf('daily') !== -1);
+  var isInvalidKey =
+    (httpCode === 400 || httpCode === 401 || httpCode === 403) &&
+    (lower.indexOf('api_key_invalid') !== -1 ||
+      lower.indexOf('api key not valid') !== -1 ||
+      lower.indexOf('permission_denied') !== -1 ||
+      lower.indexOf('api key expired') !== -1);
+
+  var cooldownUntilMs = 0;
+  var nextHealth = 'READY';
+  if (isInvalidKey) {
+    nextHealth = 'INVALID';
+  } else if (isQuota) {
+    nextHealth = 'COOLDOWN';
+    if (isDailyExhausted) {
+      cooldownUntilMs = getNextGeminiResetDate_().getTime();
+    } else {
+      // Rate limit sementara (RPM/TPM): jeda 5 menit agar bot langsung pindah ke kunci berikutnya
+      cooldownUntilMs = nowMs + 5 * 60 * 1000;
+    }
+  } else {
+    return;
+  }
+
+  var cooldownWita = cooldownUntilMs > 0 ? formatWita_(new Date(cooldownUntilMs)) : '';
+  var cleanErr = sanitizeApiError_('HTTP ' + httpCode + ': ' + String(errorBody || ''));
+
+  if (candidate.isEnvFallback || !candidate.rowNumber) {
+    if (cooldownUntilMs > 0) {
+      try {
+        var ttlSec = Math.max(60, Math.min(21600, Math.round((cooldownUntilMs - nowMs) / 1000)));
+        CacheService.getScriptCache().put('duwd_env_key_cd_ms', String(cooldownUntilMs), ttlSec);
+      } catch (e) {}
+    }
+    return;
+  }
+
+  withScriptLock_(10000, function () {
+    var sheet = ensureSheetHeaders_(ss, SHEET_NAMES.API_KEYS, SHEET_SCHEMAS.ApiKeys);
+    var rows = readSheetObjects_(sheet);
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].key_id || '').trim() === candidate.keyId) {
+        updateRowByHeader_(sheet, rows[i]._rowNumber, {
+          health_state: nextHealth,
+          cooldown_until_ms: cooldownUntilMs,
+          cooldown_until_wita: cooldownWita,
+          total_429: (Number(rows[i].total_429) || 0) + (isQuota ? 1 : 0),
+          last_error: cleanErr,
+          updated_at_wita: nowWita,
+        });
+        break;
+      }
+    }
+  });
+}
+
+function notifyAdminGroupKeyFailover_(ss, fromCandidate, toCandidate) {
+  try {
+    var settings = getSettingsMap_(ss);
+    var groupId = String(settings.admin_group_id || '').trim();
+    if (!groupId) return;
+
+    var dedupKey = 'duwd_key_sw_' + (fromCandidate ? fromCandidate.keyId : 'prev') + '_' + toCandidate.keyId;
+    var cache = CacheService.getScriptCache();
+    if (cache.get(dedupKey)) return;
+    cache.put(dedupKey, '1', 600); // Maks 1 notifikasi per transisi dalam 10 menit
+
+    var freshPool = getApiKeyPoolState_(ss);
+    var fromTitle = fromCandidate
+      ? formatApiKeyDisplayTitle_(fromCandidate.slot, fromCandidate.label)
+      : 'API Key sebelumnya';
+    var toTitle = formatApiKeyDisplayTitle_(toCandidate.slot, toCandidate.label);
+
+    var lines = [
+      '*PERPINDAHAN API KEY DUWD - WA BOT*',
+      fromTitle + ' mencapai batas kuota / limit.',
+      '*Kini aktif menggunakan: ' + toTitle + '* (' + toCandidate.masked + ')',
+      'Status Pool: *' +
+        freshPool.summary.readyKeys +
+        ' dari ' +
+        freshPool.summary.activeKeys +
+        ' API Key aktif siap pakai (Ready).*',
+    ];
+    if (freshPool.summary.cooldownKeys > 0) {
+      lines.push('Sedang jeda limit: ' + freshPool.summary.cooldownKeys + ' API Key.');
+    }
+
+    var isGroup = groupId.indexOf('@g.us') !== -1 || groupId.indexOf('-') !== -1;
+    var sendRes = sendMiposMessage_(settings, groupId, lines.join('\n'), isGroup);
+    if (sendRes.ok && !sendRes.skippedDuplicate) {
+      recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
+    }
+  } catch (e) {}
+}
+
+function executeGeminiRequest_(modelName, payloadObj) {
+  var ss = getSpreadsheet_();
+  var settings = getSettingsMap_(ss);
+  var poolState = getApiKeyPoolState_(ss);
+  var allCandidates = poolState.candidates || [];
+
+  if (allCandidates.length === 0) {
+    throw new Error(
+      'Belum ada Gemini API Key aktif. Tambahkan API Key pada menu Pengaturan > API Key AI atau atur GEMINI_API_KEY di Script Properties.'
+    );
+  }
+
+  // Prioritaskan seluruh API Key berstatus READY sesuai urutan prioritas (#1, #2, #3, ...)
+  var readyList = allCandidates.filter(function (c) {
+    return c.isReady;
+  });
+  var tryKeys = readyList.length > 0 ? readyList : allCandidates.slice(0, 3);
+
+  var modelsToTry = buildModelFallbackChain_(modelName, settings.gemini_fallback_model || '');
+  var prevActiveMeta = loadActiveKeyMeta_();
   var lastErr = '';
+  var firstFailedCandidate = null;
+  var triedCount = 0;
 
-  for (var mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
-    var currentModel = modelsToTry[mIdx];
-    var url =
-      'https://generativelanguage.googleapis.com/v1beta/models/' +
-      encodeURIComponent(currentModel) +
-      ':generateContent';
+  for (var kIdx = 0; kIdx < tryKeys.length; kIdx++) {
+    var cand = tryKeys[kIdx];
+    triedCount++;
+    var moveToNextKey = false;
 
-    for (var attempt = 1; attempt <= 2; attempt++) {
+    for (var mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
+      var currentModel = modelsToTry[mIdx];
+      var url =
+        'https://generativelanguage.googleapis.com/v1beta/models/' +
+        encodeURIComponent(currentModel) +
+        ':generateContent';
+
       var resp = UrlFetchApp.fetch(url, {
         method: 'post',
         contentType: 'application/json',
         headers: {
-          'x-goog-api-key': apiKey,
+          'x-goog-api-key': cand.rawKey,
         },
         payload: JSON.stringify(payloadObj),
         muteHttpExceptions: true,
@@ -3193,6 +3919,28 @@ function executeGeminiRequest_(modelName, payloadObj) {
         if (!text) {
           throw new Error('Gemini mengembalikan respons kosong.');
         }
+
+        try {
+          markApiKeySuccess_(ss, cand, currentModel);
+        } catch (mErr) {}
+
+        // Kirim notifikasi perpindahan API Key ke Grup Admin jika baru berpindah dari key lain yang limit
+        if (
+          firstFailedCandidate ||
+          (prevActiveMeta && prevActiveMeta.keyId && prevActiveMeta.keyId !== cand.keyId)
+        ) {
+          var switchedFrom =
+            firstFailedCandidate ||
+            (prevActiveMeta
+              ? {
+                  keyId: prevActiveMeta.keyId,
+                  slot: prevActiveMeta.slot,
+                  label: prevActiveMeta.label,
+                }
+              : null);
+          notifyAdminGroupKeyFailover_(ss, switchedFrom, cand);
+        }
+
         return text;
       }
 
@@ -3200,25 +3948,69 @@ function executeGeminiRequest_(modelName, payloadObj) {
         recordQuotaUsage_(currentModel, code === 429 ? '429' : 'error', 0, 0, 0);
       } catch (qErr2) {}
 
-      lastErr = 'Gemini API (' + currentModel + ') HTTP ' + code + ': ' + body.slice(0, 320);
+      lastErr =
+        '[' +
+        formatApiKeyOrdinalId_(cand.slot) +
+        ' · ' +
+        currentModel +
+        '] HTTP ' +
+        code +
+        ': ' +
+        sanitizeApiError_(body);
 
-      // Jika model tidak tersedia (404) atau kuota free tier model = 0 (429), langsung coba model cadangan berikutnya
-      if (code === 404 || (code === 429 && body.indexOf('limit: 0') !== -1)) {
+      var lowerBody = String(body || '').toLowerCase();
+      var isQuotaErr =
+        code === 429 ||
+        lowerBody.indexOf('resource_exhausted') !== -1 ||
+        lowerBody.indexOf('quota') !== -1;
+      var isInvalidKeyErr =
+        (code === 400 || code === 401 || code === 403) &&
+        (lowerBody.indexOf('api_key_invalid') !== -1 ||
+          lowerBody.indexOf('api key not valid') !== -1 ||
+          lowerBody.indexOf('permission_denied') !== -1 ||
+          lowerBody.indexOf('api key expired') !== -1);
+
+      // Jika model tidak tersedia (404) atau model spesifik limit:0 pada proyek ini, coba model cadangan di key yang sama dulu
+      if (code === 404 || (code === 429 && lowerBody.indexOf('limit: 0') !== -1)) {
+        if (mIdx < modelsToTry.length - 1) {
+          continue;
+        }
+        // Semua model habis/limit:0 pada key ini -> tandai cooldown dan pindah ke API Key berikutnya
+        markApiKeyFailure_(ss, cand, 429, body);
+        if (!firstFailedCandidate) firstFailedCandidate = cand;
+        moveToNextKey = true;
         break;
       }
 
-      if (code === 429 || code >= 500) {
-        Utilities.sleep(attempt * 1200);
-        continue;
+      // Jika kena 429 / quota / kunci tidak valid -> langsung catat status key ini dan rotasi ke API Key berikutnya!
+      if (isQuotaErr || isInvalidKeyErr) {
+        markApiKeyFailure_(ss, cand, code, body);
+        if (!firstFailedCandidate) firstFailedCandidate = cand;
+        moveToNextKey = true;
+        break;
       }
 
-      // Error autentikasi (400/401/403) langsung hentikan
+      // Jika server error sementara (5xx), coba model cadangan atau key berikutnya
+      if (code >= 500) {
+        Utilities.sleep(800);
+        if (mIdx < modelsToTry.length - 1) continue;
+        moveToNextKey = true;
+        break;
+      }
+
+      // Error request lain (misal payload tidak valid)
       throw new Error(lastErr);
+    }
+
+    if (moveToNextKey) {
+      continue;
     }
   }
 
   throw new Error(
-    'Kuota Gemini API pada kunci Anda sedang habis atau dibatasi (HTTP 429). Silakan tunggu 1 menit, pilih model gemini-2.5-flash di Pengaturan, atau periksa kuota di https://ai.dev/rate-limit. Detail: ' +
+    'Seluruh ' +
+      triedCount +
+      ' API Key Gemini aktif di pool sedang mencapai batas kuota / limit (HTTP 429). Silakan tunggu beberapa menit atau tambahkan API Key cadangan di menu Pengaturan > API Key AI. Detail terakhir: ' +
       lastErr
   );
 }
@@ -3497,7 +4289,7 @@ function formatNumberId_(num) {
  * Menghitung estimasi waktu reset kuota harian Gemini berikutnya (00:00 Pacific Time)
  * lalu menampilkannya secara akurat dalam hari, tanggal, dan jam WITA (Asia/Makassar).
  */
-function getNextGeminiResetWita_() {
+function getNextGeminiResetDate_() {
   var now = new Date();
   // Cari jam ke depan yang jatuh tepat pada pukul 00:00 di zona waktu America/Los_Angeles
   var candidateMs = Math.ceil(now.getTime() / (60 * 60 * 1000)) * (60 * 60 * 1000);
@@ -3510,6 +4302,11 @@ function getNextGeminiResetWita_() {
       break;
     }
   }
+  return resetDate;
+}
+
+function getNextGeminiResetWita_() {
+  var resetDate = getNextGeminiResetDate_();
   var dayNames = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
   var monthNames = [
     'Januari',
@@ -3533,17 +4330,33 @@ function getNextGeminiResetWita_() {
   return dayNames[dayNum] + ', ' + dateNum + ' ' + monthNames[monthIdx] + ' ' + yearNum + ' pukul ' + timeStr + ' WITA';
 }
 
-function formatQuotaReportText_(summary, settings, contextLabel) {
+function formatQuotaReportText_(summary, settings, contextLabel, poolSummary) {
   var groupLabel = summary.adminGroupName ? ' (' + summary.adminGroupName + ')' : '';
   var threshold = Math.max(50, Math.min(99, parseInt(settings.quota_low_threshold_pct || '80', 10) || 80));
-  var statusAlert =
-    summary.todayRequests429 > 0 || summary.todayRequestUsagePct >= threshold
-      ? '*Status: Perhatian — kuota mulai menipis atau terdeteksi batas 429.*'
-      : 'Status: Aman.';
+
+  var poolReady = poolSummary ? poolSummary.readyKeys : 0;
+  var poolActive = poolSummary ? poolSummary.activeKeys : 0;
+  var poolCooldown = poolSummary ? poolSummary.cooldownKeys : 0;
+  var activeKeyLabel = poolSummary ? poolSummary.currentActiveKeyLabel : 'Kunci Utama';
+  var activeKeyMasked = poolSummary && poolSummary.currentActiveKeyMasked ? ' (' + poolSummary.currentActiveKeyMasked + ')' : '';
+
+  var statusAlert = 'Status: Aman.';
+  if (poolActive > 0 && poolReady === 0) {
+    statusAlert = '*Status: Perhatian — seluruh API Key di pool sedang limit/istirahat.*';
+  } else if (poolActive > 1 && poolReady <= 1) {
+    statusAlert = '*Status: Perhatian — tersisa 1 API Key yang siap pakai.*';
+  } else if (poolActive <= 1 && (summary.todayRequests429 > 0 || summary.todayRequestUsagePct >= threshold)) {
+    statusAlert = '*Status: Perhatian — kuota mulai menipis atau terdeteksi batas 429.*';
+  }
 
   var lines = [
     '*Update Kuota DUWD - WA BOT*' + groupLabel,
     'Tanggal: ' + summary.todayWita + ' (' + formatWita_(new Date()) + ')',
+    '',
+    '*Status Multi API Key:*',
+    '• Sedang Dipakai: *' + activeKeyLabel + '*' + activeKeyMasked,
+    '• Total API Key Ready: *' + poolReady + ' dari ' + poolActive + ' kunci aktif*' +
+      (poolCooldown > 0 ? ' (' + poolCooldown + ' sedang jeda limit)' : ''),
     '',
     '*Pemakaian Request Hari Ini:*',
     '• Terpakai: *' +
@@ -3553,7 +4366,7 @@ function formatQuotaReportText_(summary, settings, contextLabel) {
       '* (' +
       summary.todayRequestUsagePct +
       '%)',
-    '• Sisa Kuota: *' + formatNumberId_(summary.todayRemainingRequests) + ' permintaan*',
+    '• Sisa Target Harian: *' + formatNumberId_(summary.todayRemainingRequests) + ' permintaan*',
     '• Berhasil: ' +
       formatNumberId_(summary.todayRequestsSuccess) +
       ' | Limit 429: ' +
@@ -3569,7 +4382,6 @@ function formatQuotaReportText_(summary, settings, contextLabel) {
       '* (' +
       summary.todayTokenUsagePct +
       '%)',
-    '• Sisa Estimasi Token: *' + formatNumberId_(summary.todayRemainingTokens) + ' token*',
     '• Pesan WA Terkirim: ' + formatNumberId_(summary.todayWaSent) + ' pesan',
     '',
     statusAlert,
@@ -3594,7 +4406,8 @@ function sendQuotaUpdateToAdminGroup_(ss, settings, contextLabel) {
   }
 
   var quotaData = buildQuotaSummaryAndHistory_(ss, settings);
-  var reportText = formatQuotaReportText_(quotaData.summary, settings, contextLabel);
+  var poolState = getApiKeyPoolState_(ss);
+  var reportText = formatQuotaReportText_(quotaData.summary, settings, contextLabel, poolState.summary);
   var isGroup = groupId.indexOf('@g.us') !== -1 || groupId.indexOf('-') !== -1;
   var sendRes = sendMiposMessage_(settings, groupId, reportText, isGroup);
 
@@ -3642,16 +4455,37 @@ function maybeNotifyAdminGroupQuota_(ss, settings, contextLabel) {
   if (!groupId) return;
 
   var quotaData = buildQuotaSummaryAndHistory_(ss, settings);
+  var poolState = getApiKeyPoolState_(ss);
+  var pool = poolState.summary;
   var s = quotaData.summary;
   var threshold = Math.max(50, Math.min(99, parseInt(settings.quota_low_threshold_pct || '80', 10) || 80));
 
-  // 1. Peringatan khusus singkat & tebal saat kuota tinggal sedikit (tetap aktif walau mode laporan reguler jarang)
+  // 1. Peringatan singkat & tebal saat API Key ready menipis (tersisa <= 1) atau target harian menipis saat hanya punya 1 kunci
   var maxPct = Math.max(s.todayRequestUsagePct, s.todayTokenUsagePct);
-  if (maxPct >= threshold || s.todayRequests429 > 0) {
+  if (pool.activeKeys > 1 && pool.readyKeys <= 1) {
+    var poolAlert =
+      '*PERINGATAN POOL API KEY DUWD - WA BOT*\n' +
+      '*API Key aktif saat ini: ' +
+      pool.currentActiveKeyLabel +
+      '*\n' +
+      '*Tersisa ' +
+      pool.readyKeys +
+      ' dari ' +
+      pool.activeKeys +
+      ' API Key siap pakai (Ready). Siapkan cadangan bila diperlukan.*';
+    sendLowQuotaShortAlert_(ss, settings, poolAlert, 'pool_low_' + pool.readyKeys);
+  } else if (pool.activeKeys <= 1 && (maxPct >= threshold || s.todayRequests429 > 0)) {
     var remPct = Math.max(0, 100 - maxPct);
     var bucket = maxPct >= 95 ? '95' : maxPct >= 90 ? '90' : String(threshold);
     var shortAlert =
       '*PERINGATAN KUOTA DUWD - WA BOT*\n' +
+      '*Aktif: ' +
+      pool.currentActiveKeyLabel +
+      ' (' +
+      pool.readyKeys +
+      '/' +
+      pool.activeKeys +
+      ' Ready)*\n' +
       '*Sisa kuota hari ini tinggal ' +
       formatNumberId_(s.todayRemainingRequests) +
       ' permintaan (' +
@@ -3669,7 +4503,7 @@ function maybeNotifyAdminGroupQuota_(ss, settings, contextLabel) {
   } else if (mode === 'every_5_requests') {
     shouldSend = s.todayRequestsTotal > 0 && s.todayRequestsTotal % 5 === 0;
   } else if (mode === 'threshold_only') {
-    shouldSend = false; // Sudah ditangani oleh peringatan singkat tebal di atas
+    shouldSend = false;
   } else {
     shouldSend = true;
   }

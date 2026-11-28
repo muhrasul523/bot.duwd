@@ -335,6 +335,26 @@ export function QuotaTab({
                       {dashboard?.settings?.quota_check_keywords || 'cek kuota'}
                     </dd>
                   </div>
+                  <div className="py-2.5 flex items-center justify-between gap-4">
+                    <dt className="text-slate-500">API Key Aktif</dt>
+                    <dd className="font-semibold text-slate-900 text-right">
+                      {dashboard?.apiKeyPool?.currentActiveKeyLabel || quota.activeKeyLabel || 'Kunci Utama'}
+                    </dd>
+                  </div>
+                  <div className="py-2.5 flex items-center justify-between gap-4">
+                    <dt className="text-slate-500">Pool API Key Ready</dt>
+                    <dd
+                      className={`font-semibold text-right tabular-nums ${
+                        (dashboard?.apiKeyPool?.readyKeys ?? quota.readyApiKeysCount ?? 0) > 0
+                          ? 'text-emerald-700'
+                          : 'text-rose-700'
+                      }`}
+                    >
+                      {dashboard?.apiKeyPool
+                        ? `${dashboard.apiKeyPool.readyKeys} dari ${dashboard.apiKeyPool.activeKeys} kunci aktif siap pakai`
+                        : `${quota.readyApiKeysCount ?? 0} siap pakai`}
+                    </dd>
+                  </div>
                 </dl>
               </div>
 

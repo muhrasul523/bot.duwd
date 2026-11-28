@@ -9,6 +9,7 @@ import {
   Download,
   FolderOpen,
   ImagePlus,
+  KeyRound,
   Link2,
   Loader2,
   RefreshCw,
@@ -20,6 +21,7 @@ import {
   Users,
 } from 'lucide-react';
 import codeGsSource from '../../code.gs?raw';
+import { ApiKeyPoolSection } from './ApiKeyPoolSection';
 import {
   DEPLOY_STEPS,
   GOOGLE_SHEETS_SCHEMA,
@@ -51,7 +53,7 @@ interface SettingsDeployTabProps {
   onNotify: (kind: 'success' | 'error' | 'info', title: string, message?: string) => void;
 }
 
-type SettingsCategory = 'connection' | 'bot' | 'access' | 'quota' | 'deploy';
+type SettingsCategory = 'connection' | 'apikeys' | 'bot' | 'access' | 'quota' | 'deploy';
 type DeploySubView = 'code' | 'schema' | 'guide';
 
 const EMPTY_SETTINGS: BotSettings = {
@@ -59,6 +61,7 @@ const EMPTY_SETTINGS: BotSettings = {
   drive_folder_id: '',
   drive_folder_url: '',
   gemini_model: 'gemini-2.5-flash',
+  gemini_fallback_model: '',
   rate_limit_max_requests: '5',
   rate_limit_window_minutes: '5',
   rate_limit_cooldown_seconds: '15',
@@ -365,11 +368,12 @@ export function SettingsDeployTab({
         )}
       </div>
 
-      {/* Category Sub-Tabs (5 Clean Groups) */}
+      {/* Category Sub-Tabs */}
       <div className="inline-flex flex-wrap items-center gap-1 p-1.5 rounded-2xl bg-white/85 border border-slate-200/80 shadow-xs">
         {(
           [
             { id: 'connection', label: 'Koneksi & Tampilan', icon: Link2 },
+            { id: 'apikeys', label: 'API Key AI', icon: KeyRound },
             { id: 'bot', label: 'Bot & Bahasa', icon: Bot },
             { id: 'access', label: 'Akses & Batasan', icon: ShieldCheck },
             { id: 'quota', label: 'Grup Admin & Kuota', icon: Bell },
@@ -481,8 +485,8 @@ export function SettingsDeployTab({
                   <Database className="w-3.5 h-3.5 text-[#0071E3]" />
                 )}
                 {initializingSheets
-                  ? 'Memverifikasi 6 Tab...'
-                  : 'Inisialisasi / Verifikasi 6 Tab Sheet'}
+                  ? 'Memverifikasi 7 Tab...'
+                  : 'Inisialisasi / Verifikasi 7 Tab Sheet'}
               </button>
 
               <button
@@ -598,6 +602,18 @@ export function SettingsDeployTab({
             {saveFooter}
           </form>
         </div>
+      )}
+
+      {/* SUB-TAB 1B: MANAJEMEN MULTI API KEY AI */}
+      {category === 'apikeys' && (
+        <ApiKeyPoolSection
+          connection={connection}
+          dashboard={dashboard}
+          form={form}
+          onFormChange={setForm}
+          onDashboardUpdate={onDashboardUpdate}
+          onNotify={onNotify}
+        />
       )}
 
       {/* SUB-TAB 2: BOT & BAHASA */}
@@ -1180,7 +1196,7 @@ export function SettingsDeployTab({
             {(
               [
                 { id: 'code', label: 'Kode code.gs' },
-                { id: 'schema', label: 'Struktur 6 Tab Sheet' },
+                { id: 'schema', label: 'Struktur 7 Tab Sheet' },
                 { id: 'guide', label: 'Kunci & Panduan Deploy' },
               ] as const
             ).map((sub) => (
@@ -1244,7 +1260,7 @@ export function SettingsDeployTab({
             <div className="space-y-5">
               <div className="ios-surface rounded-3xl p-6 sm:p-7">
                 <h2 className="font-display text-lg font-bold text-slate-900">
-                  Rancangan 6 Tab Google Sheets (Pemetaan Header Dinamis)
+                  Rancangan 7 Tab Google Sheets (Pemetaan Header Dinamis)
                 </h2>
                 <p className="mt-1 text-sm text-slate-600">
                   Seluruh fungsi di <span className="font-mono">code.gs</span> membaca dan menulis

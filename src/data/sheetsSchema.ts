@@ -103,6 +103,28 @@ export const GOOGLE_SHEETS_SCHEMA: SheetTabSpec[] = [
       { name: 'last_updated_wita', purpose: 'Waktu pembaruan terakhir (WITA)', example: '2026-11-28 16:45:10 WITA' },
     ],
   },
+  {
+    tabName: 'ApiKeys',
+    summary: 'Daftar Multi-Key Pool Gemini (prioritas, status aktif/limit, & pemakaian harian). Nilai kunci rahasia asli disimpan aman di Script Properties, bukan di sel Sheet.',
+    columns: [
+      { name: 'key_id', purpose: 'ID unik slot API Key', example: 'KEY-A1B2C3D4' },
+      { name: 'label', purpose: 'Nama label proyek / akun AI Studio', example: 'Utama - Project DUWD 1' },
+      { name: 'key_masked', purpose: 'Potongan tersamarkan untuk tampilan aman', example: 'AIzaSy••••••x9K2' },
+      { name: 'priority', purpose: 'Urutan prioritas rotasi (1 = utama)', example: '1' },
+      { name: 'status', purpose: 'Status manual (ACTIVE / INACTIVE)', example: 'ACTIVE' },
+      { name: 'health_state', purpose: 'Kondisi otomatis (READY / COOLDOWN / INVALID / DISABLED)', example: 'READY' },
+      { name: 'cooldown_until_ms', purpose: 'Batas waktu jeda limit sementara (epoch ms)', example: '0' },
+      { name: 'cooldown_until_wita', purpose: 'Waktu siap kembali format WITA', example: '' },
+      { name: 'usage_today', purpose: 'Jumlah request hari ini pada kunci ini', example: '18' },
+      { name: 'usage_date_wita', purpose: 'Tanggal WITA hitungan harian', example: '2026-11-28' },
+      { name: 'total_requests', purpose: 'Total akumulasi request berhasil', example: '142' },
+      { name: 'total_429', purpose: 'Jumlah kejadian limit 429 tercatat', example: '1' },
+      { name: 'last_used_wita', purpose: 'Waktu terakhir kunci dipakai (WITA)', example: '2026-11-28 16:50:00 WITA' },
+      { name: 'last_error', purpose: 'Catatan error/limit terakhir (tersanitasi)', example: '' },
+      { name: 'notes', purpose: 'Catatan admin (misal akun Gmail proyek)', example: 'Akun Tim Wilayah 1' },
+      { name: 'updated_at_wita', purpose: 'Waktu pembaruan baris (WITA)', example: '2026-11-28 16:50:00 WITA' },
+    ],
+  },
 ];
 
 export interface ScriptPropertySpec {
@@ -157,7 +179,7 @@ export const DEPLOY_STEPS: DeployStep[] = [
     title: 'Siapkan Folder Google Drive & Google Sheets Induk',
     details: [
       'Buat satu folder khusus di Google Drive (misal: "DUWD - WA BOT - Arsip Sumber"), lalu salin tautan atau Folder ID-nya.',
-      'Buat satu file Google Sheets baru (misal: "Indeks DUWD - WA BOT"). Biarkan kosong; seluruh 6 tab dan header kolom akan dibuat otomatis oleh skrip.',
+      'Buat satu file Google Sheets baru (misal: "Indeks DUWD - WA BOT"). Biarkan kosong; seluruh 7 tab dan header kolom akan dibuat otomatis oleh skrip.',
     ],
   },
   {
@@ -167,7 +189,7 @@ export const DEPLOY_STEPS: DeployStep[] = [
       'Dari Google Sheets tersebut, buka menu Extensions > Apps Script.',
       'Hapus isi default editor, lalu tempel seluruh isi file code.gs (bisa disalin dari bagian Kode & Deploy atau langsung dari repositori GitHub).',
       'Di panel kiri editor Apps Script, klik ikon "+" pada Services > pilih "Drive API" > klik Add (diperlukan untuk ekstraksi otomatis berkas PDF, Word, Excel, dan PowerPoint).',
-      'Pilih fungsi setupSpreadsheet pada toolbar atas lalu klik Run (izinkan akses Google Sheets & Google Drive saat diminta). Otomatis 6 tab (Documents, DocumentsIndex, ChatLogs, RateLimit, Settings, QuotaUsage) akan terbentuk.',
+      'Pilih fungsi setupSpreadsheet pada toolbar atas lalu klik Run (izinkan akses Google Sheets & Google Drive saat diminta). Otomatis 7 tab (Documents, DocumentsIndex, ChatLogs, RateLimit, Settings, QuotaUsage, ApiKeys) akan terbentuk.',
     ],
   },
   {

@@ -427,6 +427,63 @@ export async function sendTestAdminGroupMessage(
   return res.data;
 }
 
+export async function addGeminiApiKey(
+  webAppUrl: string,
+  adminToken: string,
+  params: { label: string; apiKey: string; notes?: string }
+): Promise<DashboardPayload> {
+  const res = await postGasAction(webAppUrl, adminToken, 'addApiKey', params);
+  return res.dashboard || fetchDashboard(webAppUrl, adminToken);
+}
+
+export async function toggleGeminiApiKey(
+  webAppUrl: string,
+  adminToken: string,
+  keyId: string,
+  status: 'ACTIVE' | 'INACTIVE'
+): Promise<DashboardPayload> {
+  const res = await postGasAction(webAppUrl, adminToken, 'toggleApiKeyStatus', {
+    key_id: keyId,
+    status,
+  });
+  return res.dashboard || fetchDashboard(webAppUrl, adminToken);
+}
+
+export async function reorderGeminiApiKey(
+  webAppUrl: string,
+  adminToken: string,
+  keyId: string,
+  direction: 'up' | 'down'
+): Promise<DashboardPayload> {
+  const res = await postGasAction(webAppUrl, adminToken, 'reorderApiKey', {
+    key_id: keyId,
+    direction,
+  });
+  return res.dashboard || fetchDashboard(webAppUrl, adminToken);
+}
+
+export async function resetGeminiApiKeyStatus(
+  webAppUrl: string,
+  adminToken: string,
+  keyId: string
+): Promise<DashboardPayload> {
+  const res = await postGasAction(webAppUrl, adminToken, 'resetApiKeyCooldown', {
+    key_id: keyId,
+  });
+  return res.dashboard || fetchDashboard(webAppUrl, adminToken);
+}
+
+export async function deleteGeminiApiKey(
+  webAppUrl: string,
+  adminToken: string,
+  keyId: string
+): Promise<DashboardPayload> {
+  const res = await postGasAction(webAppUrl, adminToken, 'deleteApiKey', {
+    key_id: keyId,
+  });
+  return res.dashboard || fetchDashboard(webAppUrl, adminToken);
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
