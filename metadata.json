@@ -1,0 +1,6 @@
+{
+  "name": "DUWD Tanya Bot",
+  "description": "Portal administrasi dan basis pengetahuan WhatsApp AI Bot berbasis dokumen sumber untuk Departemen Urusan Wilayah dan Daerah (DUWD).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

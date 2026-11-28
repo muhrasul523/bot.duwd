@@ -1,0 +1,191 @@
+export interface SheetColumnSpec {
+  name: string;
+  purpose: string;
+  example: string;
+}
+
+export interface SheetTabSpec {
+  tabName: string;
+  summary: string;
+  columns: SheetColumnSpec[];
+}
+
+export const GOOGLE_SHEETS_SCHEMA: SheetTabSpec[] = [
+  {
+    tabName: 'Documents',
+    summary: 'Daftar master dokumen sumber yang diunggah ke Google Drive atau ditautkan dari Google Sheets.',
+    columns: [
+      { name: 'doc_id', purpose: 'ID unik dokumen', example: 'DOC-9A4F2C10' },
+      { name: 'file_name', purpose: 'Nama dokumen resmi', example: 'Pedoman_Pembinaan_Wilayah_2026.pdf' },
+      { name: 'file_type', purpose: 'Ekstensi atau tipe sumber', example: 'PDF / DOCX / XLSX / PPTX / GSHEET' },
+      { name: 'source_mode', purpose: 'Asal berkas (unggah Drive atau tautan Sheet)', example: 'drive_upload / google_sheet_link' },
+      { name: 'drive_file_id', purpose: 'ID berkas asli di Google Drive', example: '1AbCdEfGhIjKlMnOpQrStUv' },
+      { name: 'drive_url', purpose: 'Tautan langsung berkas di Google Drive', example: 'https://drive.google.com/file/d/...' },
+      { name: 'folder_id', purpose: 'ID folder Drive tujuan penyimpanan', example: '1FolderIdTargetDuwd...' },
+      { name: 'status', purpose: 'Status indeks (ACTIVE / INACTIVE)', example: 'ACTIVE' },
+      { name: 'total_chunks', purpose: 'Jumlah halaman/slide/bagian terindeks', example: '14' },
+      { name: 'uploaded_by', purpose: 'Nama pengunggah atau admin', example: 'Admin DUWD' },
+      { name: 'uploaded_at_wita', purpose: 'Waktu unggah / sinkronisasi (WITA)', example: '2026-11-28 09:15:22 WITA' },
+      { name: 'notes', purpose: 'Catatan singkat klasifikasi dokumen', example: 'Regulasi induk pembinaan daerah' },
+    ],
+  },
+  {
+    tabName: 'DocumentsIndex',
+    summary: 'Indeks potongan teks terstruktur per halaman, slide, sheet, atau bagian untuk pencarian lintas dokumen & sitasi.',
+    columns: [
+      { name: 'chunk_id', purpose: 'ID unik potongan teks', example: 'DOC-9A4F2C10-C4' },
+      { name: 'doc_id', purpose: 'Relasi ke doc_id pada tab Documents', example: 'DOC-9A4F2C10' },
+      { name: 'file_name', purpose: 'Nama dokumen untuk sitasi langsung', example: 'Pedoman_Pembinaan_Wilayah_2026.pdf' },
+      { name: 'location_label', purpose: 'Penanda lokasi presisi untuk sitasi', example: 'Halaman 4 / Slide 7 / Sheet "Program" Baris 2-31' },
+      { name: 'chunk_order', purpose: 'Urutan potongan dalam dokumen', example: '4' },
+      { name: 'content_text', purpose: 'Teks lengkap hasil ekstraksi / OCR', example: 'Pasal 12 ayat (1)...' },
+      { name: 'keywords', purpose: 'Kata kunci utama terindeks otomatis', example: 'pasal, pembinaan, wilayah, program' },
+      { name: 'status', purpose: 'Status ikut pencarian (ACTIVE / INACTIVE)', example: 'ACTIVE' },
+      { name: 'updated_at_wita', purpose: 'Waktu pembaruan indeks (WITA)', example: '2026-11-28 09:15:22 WITA' },
+    ],
+  },
+  {
+    tabName: 'ChatLogs',
+    summary: 'Riwayat seluruh pertanyaan duwd-tanya dari japri, grup WhatsApp, maupun uji web berwaktu WITA.',
+    columns: [
+      { name: 'log_id', purpose: 'ID unik log interaksi', example: 'LOG-71B3E821' },
+      { name: 'timestamp_wita', purpose: 'Waktu kejadian (Asia/Makassar)', example: '2026-11-28 10:42:11 WITA' },
+      { name: 'chat_type', purpose: 'Saluran pesan (private / group / web_test)', example: 'group' },
+      { name: 'sender_id', purpose: 'Nomor WhatsApp pengirim', example: '6281234567890' },
+      { name: 'sender_name', purpose: 'Nama profil pengirim', example: 'Koordinator Wilayah II' },
+      { name: 'group_id', purpose: 'ID Grup WhatsApp (kosong bila japri)', example: '12036304219@g.us' },
+      { name: 'group_name', purpose: 'Nama Grup WhatsApp', example: 'Koordinasi DUWD Pusat' },
+      { name: 'question', purpose: 'Pertanyaan setelah kata kode duwd-tanya', example: 'Apa bunyi Pasal 12 dan program turunannya?' },
+      { name: 'answer', purpose: 'Jawaban lengkap yang dikirim bot', example: 'Berdasarkan dokumen sumber...' },
+      { name: 'citations', purpose: 'Daftar sumber dokumen & halaman yang dirujuk', example: 'Pedoman.pdf — Halaman 4; RKAT.xlsx — Sheet Program' },
+      { name: 'status', purpose: 'SENT / RATE_LIMITED / NOT_FOUND / ERROR / TEST_OK', example: 'SENT' },
+      { name: 'response_ms', purpose: 'Durasi pemrosesan dalam milidetik', example: '2840' },
+      { name: 'error_detail', purpose: 'Rincian kendala jika terjadi error', example: '' },
+    ],
+  },
+  {
+    tabName: 'RateLimit',
+    summary: 'Pelacak frekuensi permintaan per pengirim/grup untuk melindungi kuota API dan mencegah spam.',
+    columns: [
+      { name: 'actor_key', purpose: 'Kunci unik pengirim atau grup', example: 'group:12036304219@g.us / user:62812...' },
+      { name: 'chat_type', purpose: 'Tipe ruang obrolan', example: 'group / private' },
+      { name: 'window_start_ms', purpose: 'Awal jendela hitung (epoch ms)', example: '1764310000000' },
+      { name: 'request_count', purpose: 'Jumlah request dalam jendela aktif', example: '3' },
+      { name: 'last_request_ms', purpose: 'Waktu request terakhir (epoch ms)', example: '1764310120000' },
+      { name: 'last_request_wita', purpose: 'Waktu request terakhir format WITA', example: '2026-11-28 10:42:11 WITA' },
+      { name: 'blocked_count', purpose: 'Total penolakan karena melebihi batas', example: '1' },
+    ],
+  },
+  {
+    tabName: 'Settings',
+    summary: 'Parameter kendali bot yang dibaca dinamis oleh code.gs dan dapat diubah dari Web Admin.',
+    columns: [
+      { name: 'setting_key', purpose: 'Nama kunci pengaturan', example: 'trigger_keyword / drive_folder_id / bot_active' },
+      { name: 'setting_value', purpose: 'Nilai pengaturan aktif', example: 'duwd-tanya' },
+      { name: 'description', purpose: 'Penjelasan fungsi pengaturan', example: 'Kata kode pemicu bot WhatsApp' },
+      { name: 'updated_at_wita', purpose: 'Waktu perubahan terakhir (WITA)', example: '2026-11-28 08:30:00 WITA' },
+    ],
+  },
+];
+
+export interface ScriptPropertySpec {
+  key: string;
+  required: boolean;
+  description: string;
+  example: string;
+}
+
+export const SCRIPT_PROPERTIES_GUIDE: ScriptPropertySpec[] = [
+  {
+    key: 'GEMINI_API_KEY',
+    required: true,
+    description: 'API Key Gemini dari Google AI Studio. Disimpan aman hanya di server Apps Script.',
+    example: 'AIzaSy... (diambil dari aistudio.google.com)',
+  },
+  {
+    key: 'MIPOS_API_KEY',
+    required: true,
+    description: 'API Key / Token autentikasi akun MiPOS (wa.mipos.id / ReChat) untuk mengirim balasan WhatsApp.',
+    example: 'mipos_live_token_xxxx',
+  },
+  {
+    key: 'WEBHOOK_SECRET',
+    required: true,
+    description: 'Kata sandi acak buatan admin yang ditempel pada URL Webhook (?secret=...) untuk memvalidasi request MiPOS.',
+    example: 'duwd_wh_9821a7c4',
+  },
+  {
+    key: 'ADMIN_TOKEN',
+    required: true,
+    description: 'Token rahasia buatan admin untuk mengautentikasi Portal Web Admin duwd.web.id ke Apps Script.',
+    example: 'duwd_admin_rahasia_2026',
+  },
+  {
+    key: 'SPREADSHEET_ID',
+    required: false,
+    description: 'Opsional. Hanya diisi jika code.gs dibuat terpisah (standalone), tidak perlu diisi bila terikat langsung pada Spreadsheet.',
+    example: '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms',
+  },
+];
+
+export interface DeployStep {
+  step: number;
+  title: string;
+  details: string[];
+}
+
+export const DEPLOY_STEPS: DeployStep[] = [
+  {
+    step: 1,
+    title: 'Siapkan Folder Google Drive & Google Sheets Database',
+    details: [
+      'Buat satu folder khusus di Google Drive (misal: "DUWD Tanya Bot - Dokumen Sumber"), lalu salin tautan atau Folder ID-nya.',
+      'Buat satu file Google Sheets baru (misal: "DB DUWD Tanya Bot"). Biarkan kosong; seluruh 5 tab dan header kolom akan dibuat otomatis oleh skrip.',
+    ],
+  },
+  {
+    step: 2,
+    title: 'Salin code.gs ke Google Apps Script & Aktifkan Drive API',
+    details: [
+      'Dari Google Sheets tersebut, buka menu Extensions > Apps Script.',
+      'Hapus isi default editor, lalu tempel seluruh isi file code.gs (bisa disalin dari bagian Kode Backend di bawah atau langsung dari repositori GitHub).',
+      'Di panel kiri editor Apps Script, klik ikon "+" pada Services > pilih "Drive API" > klik Add (diperlukan untuk ekstraksi otomatis file Word, Excel, dan PowerPoint).',
+      'Pilih fungsi setupSpreadsheet pada toolbar atas lalu klik Run (izinkan akses Google Sheets & Google Drive saat diminta). Otomatis 5 tab (Documents, DocumentsIndex, ChatLogs, RateLimit, Settings) akan terbentuk.',
+    ],
+  },
+  {
+    step: 3,
+    title: 'Atur Script Properties (Kunci Rahasia di Server GAS)',
+    details: [
+      'Di editor Apps Script, buka Project Settings (ikon gerigi di kiri) > gulir ke Script Properties > klik Add script property.',
+      'Tambahkan 4 properti wajib: GEMINI_API_KEY, MIPOS_API_KEY, WEBHOOK_SECRET, dan ADMIN_TOKEN, lalu klik Save script properties.',
+    ],
+  },
+  {
+    step: 4,
+    title: 'Deploy Google Apps Script sebagai Web App',
+    details: [
+      'Klik tombol Deploy > New deployment > pilih tipe Web app.',
+      'Setel "Execute as" menjadi Me (akun pemilik Spreadsheet/Drive) dan "Who has access" menjadi Anyone (agar Webhook MiPOS dan Web Admin duwd.web.id dapat mengaksesnya).',
+      'Klik Deploy, lalu salin URL Web App yang berakhiran /exec.',
+    ],
+  },
+  {
+    step: 5,
+    title: 'Push Frontend ke GitHub & Aktifkan GitHub Pages (duwd.web.id)',
+    details: [
+      'Push proyek ini dari Google AI Studio ke repositori GitHub (file code.gs dan public/CNAME berisi duwd.web.id sudah ikut tersedia di repositori).',
+      'Di GitHub repository > Settings > Pages, pilih sumber GitHub Actions atau branch hasil build (npm run build -> folder dist) dan pastikan Custom Domain mengarah ke duwd.web.id dengan HTTPS aktif.',
+      'Buka duwd.web.id, masuk ke tab Pengaturan & Deploy, tempel URL Web App (/exec) dan ADMIN_TOKEN, klik Hubungkan, lalu simpan Tautan/ID Folder Google Drive target.',
+    ],
+  },
+  {
+    step: 6,
+    title: 'Hubungkan URL Webhook ke MiPOS (wa.mipos.id / ReChat)',
+    details: [
+      'Masuk ke dashboard MiPOS (wa.mipos.id / ReChat) > menu Pengaturan Perangkat / Webhook.',
+      'Masukkan Webhook URL dengan format: <URL_WEB_APP_EXEC>?secret=<WEBHOOK_SECRET_ANDA> (metode POST JSON).',
+      'Uji dari HP Anda di japri atau grup WhatsApp dengan mengirim pesan: "duwd-tanya [pertanyaan terkait dokumen yang sudah diunggah]". Bot akan langsung merespons meski laptop dalam keadaan mati.',
+    ],
+  },
+];
