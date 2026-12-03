@@ -53,6 +53,7 @@ export function QuotaTab({
   const quota = dashboard?.quotaSummary;
   const history = dashboard?.quotaHistory || [];
   const lastWebhook = dashboard?.lastWebhook || null;
+  const lastWebhookTrace = dashboard?.lastWebhookTrace || null;
 
   async function handleSendQuotaNow() {
     if (!connection.connected) {
@@ -442,16 +443,17 @@ export function QuotaTab({
                   <Webhook className="w-5 h-5 text-[#0071E3] shrink-0 mt-0.5" />
                 </div>
 
-                {!lastWebhook ? (
+                {!lastWebhook && !lastWebhookTrace ? (
                   <div className="pt-2 space-y-2 text-xs sm:text-sm text-slate-600 leading-relaxed">
                     <p className="font-semibold text-amber-800 flex items-center gap-1.5">
                       <AlertTriangle className="w-4 h-4 shrink-0" />
                       Belum ada satu pun webhook masuk dari MiPOS.
                     </p>
                     <p>
-                      Jika Anda sudah mengirim pesan di WhatsApp tetapi kotak ini masih kosong,
-                      artinya MiPOS belum memanggil URL Web App Google Apps Script Anda. Pastikan URL
-                      Webhook di dashboard MiPOS diisi:
+                      Bila pengiriman kuota ke grup berhasil tetapi{' '}
+                      <span className="font-mono font-semibold text-slate-800">duwd-tanya</span>{' '}
+                      tidak merespons (umum terjadi setelah nomor di-unban / scan QR ulang), artinya
+                      server MiPOS belum memanggil URL Webhook berikut pada sesi device aktif Anda:
                     </p>
                     <p className="font-mono text-xs text-slate-800 break-all bg-slate-100/80 rounded-xl px-3 py-2">
                       {connection.webAppUrl
@@ -460,73 +462,109 @@ export function QuotaTab({
                     </p>
                   </div>
                 ) : (
-                  <dl className="divide-y divide-slate-200/70 text-xs border-t border-b border-slate-200/70">
-                    <div className="py-2 flex items-center justify-between gap-4">
-                      <dt className="text-slate-500">Waktu Masuk</dt>
-                      <dd className="font-mono text-slate-800 tabular-nums text-right">
-                        {lastWebhook.timestamp_wita}
-                      </dd>
-                    </div>
-                    <div className="py-2 flex items-center justify-between gap-4">
-                      <dt className="text-slate-500">Status Proses</dt>
-                      <dd
-                        className={`font-mono font-semibold text-right ${
-                          lastWebhook.status === 'SENT' || lastWebhook.status === 'REPLIED_HELP'
-                            ? 'text-emerald-700'
-                            : lastWebhook.status === 'SEND_ERROR' ||
-                              lastWebhook.status === 'REJECTED_SECRET'
-                            ? 'text-rose-700'
-                            : 'text-amber-700'
-                        }`}
-                      >
-                        {lastWebhook.status}
-                      </dd>
-                    </div>
-                    <div className="py-2 flex items-start justify-between gap-4">
-                      <dt className="text-slate-500 shrink-0">Keterangan</dt>
-                      <dd className="text-slate-800 text-right break-words">{lastWebhook.reason}</dd>
-                    </div>
-                    <div className="py-2 flex items-center justify-between gap-4">
-                      <dt className="text-slate-500">Pengirim / Tipe</dt>
-                      <dd className="text-slate-800 text-right font-mono break-all">
-                        {lastWebhook.chat_type === 'group' ? 'Grup' : 'Japri'} ·{' '}
-                        {lastWebhook.sender_name || lastWebhook.sender_id || '-'}
-                        {lastWebhook.from_me ? ' (fromMe)' : ''}
-                      </dd>
-                    </div>
-                    {lastWebhook.group_id && (
-                      <div className="py-2 flex items-center justify-between gap-3">
-                        <dt className="text-slate-500 shrink-0">ID Grup Terdeteksi</dt>
-                        <dd className="font-mono text-slate-900 text-right break-all">
-                          {lastWebhook.group_id}
-                        </dd>
+                  <div className="space-y-3">
+                    {lastWebhook ? (
+                      <dl className="divide-y divide-slate-200/70 text-xs border-t border-b border-slate-200/70">
+                        <div className="py-2 flex items-center justify-between gap-4">
+                          <dt className="text-slate-500">Waktu Masuk</dt>
+                          <dd className="font-mono text-slate-800 tabular-nums text-right">
+                            {lastWebhook.timestamp_wita}
+                          </dd>
+                        </div>
+                        <div className="py-2 flex items-center justify-between gap-4">
+                          <dt className="text-slate-500">Status Proses</dt>
+                          <dd
+                            className={`font-mono font-semibold text-right ${
+                              lastWebhook.status === 'SENT' ||
+                              lastWebhook.status === 'REPLIED_HELP' ||
+                              lastWebhook.status === 'QUOTA_REPLIED'
+                                ? 'text-emerald-700'
+                                : lastWebhook.status === 'SEND_ERROR' ||
+                                  lastWebhook.status === 'REJECTED_SECRET' ||
+                                  lastWebhook.status === 'WEBHOOK_ERROR'
+                                ? 'text-rose-700'
+                                : 'text-amber-700'
+                            }`}
+                          >
+                            {lastWebhook.status}
+                          </dd>
+                        </div>
+                        <div className="py-2 flex items-start justify-between gap-4">
+                          <dt className="text-slate-500 shrink-0">Keterangan</dt>
+                          <dd className="text-slate-800 text-right break-words">
+                            {lastWebhook.reason}
+                          </dd>
+                        </div>
+                        <div className="py-2 flex items-center justify-between gap-4">
+                          <dt className="text-slate-500">Pengirim / Tipe</dt>
+                          <dd className="text-slate-800 text-right font-mono break-all">
+                            {lastWebhook.chat_type === 'group' ? 'Grup' : 'Japri'} ·{' '}
+                            {lastWebhook.sender_name || lastWebhook.sender_id || '-'}
+                            {lastWebhook.from_me ? ' (fromMe)' : ''}
+                          </dd>
+                        </div>
+                        {lastWebhook.group_id && (
+                          <div className="py-2 flex items-center justify-between gap-3">
+                            <dt className="text-slate-500 shrink-0">ID Grup Terdeteksi</dt>
+                            <dd className="font-mono text-slate-900 text-right break-all">
+                              {lastWebhook.group_id}
+                            </dd>
+                          </div>
+                        )}
+                        {lastWebhook.text_preview && (
+                          <div className="py-2 flex items-start justify-between gap-4">
+                            <dt className="text-slate-500 shrink-0">Cuplikan Pesan</dt>
+                            <dd className="text-slate-700 text-right break-words">
+                              &ldquo;{lastWebhook.text_preview}&rdquo;
+                            </dd>
+                          </div>
+                        )}
+                        {lastWebhook.send_error && (
+                          <div className="py-2 flex items-start justify-between gap-4">
+                            <dt className="text-rose-700 font-semibold shrink-0">
+                              Error Kirim MiPOS
+                            </dt>
+                            <dd className="font-mono text-rose-700 text-right break-all">
+                              {lastWebhook.send_error}
+                            </dd>
+                          </div>
+                        )}
+                        {lastWebhook.payload_keys && (
+                          <div className="py-2 flex items-start justify-between gap-4">
+                            <dt className="text-slate-500 shrink-0">Field JSON MiPOS</dt>
+                            <dd className="font-mono text-[11px] text-slate-500 text-right break-all">
+                              {lastWebhook.payload_keys}
+                            </dd>
+                          </div>
+                        )}
+                      </dl>
+                    ) : null}
+
+                    {lastWebhookTrace && (
+                      <div className="rounded-2xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-amber-900">
+                            Jejak Webhook Terabaikan Terakhir ({lastWebhookTrace.status})
+                          </span>
+                          <span className="font-mono text-[11px] text-amber-800 tabular-nums">
+                            {lastWebhookTrace.timestamp_wita}
+                          </span>
+                        </div>
+                        <p className="text-amber-900/90 break-words">{lastWebhookTrace.reason}</p>
+                        {lastWebhookTrace.text_preview && (
+                          <p className="text-amber-800/80 break-words">
+                            Pesan: &ldquo;{lastWebhookTrace.text_preview}&rdquo; ·{' '}
+                            {lastWebhookTrace.sender_name || lastWebhookTrace.sender_id || '-'}
+                          </p>
+                        )}
+                        {lastWebhookTrace.payload_keys && (
+                          <p className="font-mono text-[11px] text-amber-800/80 break-all">
+                            Field: {lastWebhookTrace.payload_keys}
+                          </p>
+                        )}
                       </div>
                     )}
-                    {lastWebhook.text_preview && (
-                      <div className="py-2 flex items-start justify-between gap-4">
-                        <dt className="text-slate-500 shrink-0">Cuplikan Pesan</dt>
-                        <dd className="text-slate-700 text-right break-words">
-                          &ldquo;{lastWebhook.text_preview}&rdquo;
-                        </dd>
-                      </div>
-                    )}
-                    {lastWebhook.send_error && (
-                      <div className="py-2 flex items-start justify-between gap-4">
-                        <dt className="text-rose-700 font-semibold shrink-0">Error Kirim MiPOS</dt>
-                        <dd className="font-mono text-rose-700 text-right break-all">
-                          {lastWebhook.send_error}
-                        </dd>
-                      </div>
-                    )}
-                    {lastWebhook.payload_keys && (
-                      <div className="py-2 flex items-start justify-between gap-4">
-                        <dt className="text-slate-500 shrink-0">Field JSON MiPOS</dt>
-                        <dd className="font-mono text-[11px] text-slate-500 text-right break-all">
-                          {lastWebhook.payload_keys}
-                        </dd>
-                      </div>
-                    )}
-                  </dl>
+                  </div>
                 )}
               </div>
 

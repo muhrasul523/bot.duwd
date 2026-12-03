@@ -622,15 +622,49 @@ function doPost(e) {
 }
 
 function parseIncomingPayload_(rawBody, queryParams) {
+  var qp = queryParams && typeof queryParams === 'object' ? queryParams : {};
   if (!rawBody || !rawBody.trim()) {
-    return queryParams || {};
+    return qp;
   }
   try {
-    return JSON.parse(rawBody);
-  } catch (jsonErr) {
-    // Fallback jika webhook mengirim x-www-form-urlencoded
-    return queryParams || {};
-  }
+    var parsedJson = JSON.parse(rawBody);
+    if (parsedJson && typeof parsedJson === 'object') {
+      return parsedJson;
+    }
+  } catch (jsonErr) {}
+
+  // Fallback jika MiPOS/ReChat mengirim x-www-form-urlencoded di body POST
+  var merged = {};
+  Object.keys(qp).forEach(function (k) {
+    merged[k] = qp[k];
+  });
+  try {
+    var trimmed = rawBody.trim();
+    if (trimmed.indexOf('=') !== -1) {
+      var pairs = trimmed.split('&');
+      for (var i = 0; i < pairs.length; i++) {
+        var part = pairs[i];
+        if (!part) continue;
+        var eqIdx = part.indexOf('=');
+        var rawK = eqIdx === -1 ? part : part.slice(0, eqIdx);
+        var rawV = eqIdx === -1 ? '' : part.slice(eqIdx + 1);
+        var decodedK = decodeURIComponent(rawK.replace(/\+/g, ' ')).trim();
+        var decodedV = decodeURIComponent(rawV.replace(/\+/g, ' '));
+        if (!decodedK) continue;
+        if (
+          (decodedV.charAt(0) === '{' && decodedV.charAt(decodedV.length - 1) === '}') ||
+          (decodedV.charAt(0) === '[' && decodedV.charAt(decodedV.length - 1) === ']')
+        ) {
+          try {
+            merged[decodedK] = JSON.parse(decodedV);
+            continue;
+          } catch (nestedErr) {}
+        }
+        merged[decodedK] = decodedV;
+      }
+    }
+  } catch (formErr) {}
+  return merged;
 }
 
 function isAdminAction_(action) {
@@ -770,15 +804,28 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
     return jsonResponse_({ ok: false, error: 'Webhook secret tidak valid.' });
   }
 
-  // 2. Abaikan event non-pesan-masuk secara instan
+  // 2. Abaikan event non-pesan-masuk secara instan (dengan jejak cache ringan)
   var eventName = String(payload.event || payload.eventName || '').toLowerCase().trim();
   if (
     eventName &&
-    /(?:ack|receipt|status|presence|connection|typing|sent|outbound|messages\.update|message\.update)/i.test(
+    /(?:^|[._-])(ack|receipt|presence|connection|typing|outbound|messages?\.update|status\.update|message\.ack)(?:$|[._-])/i.test(
       eventName
     )
   ) {
-    return jsonResponse_({ ok: true, ignored: true, reason: 'event non-pesan-masuk' });
+    recordIgnoredWebhookTrace_({
+      timestamp_wita: formatWita_(new Date()),
+      status: 'IGNORED_EVENT',
+      reason: 'Event webhook diabaikan: "' + eventName + '" (bukan event pesan masuk).',
+      chat_type: msg.isGroup ? 'group' : 'private',
+      sender_id: msg.senderId,
+      sender_name: msg.senderName,
+      group_id: msg.groupId,
+      group_name: msg.groupName,
+      from_me: msg.fromMe,
+      text_preview: msg.text.slice(0, 120),
+      payload_keys: buildPayloadKeysSummary_(payload),
+    });
+    return jsonResponse_({ ok: true, ignored: true, reason: 'event non-pesan-masuk: ' + eventName });
   }
 
   // 3. Abaikan pesan dari bot sendiri, teks kosong, atau pesan balasan sistem secara instan
@@ -792,6 +839,23 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
     msg.text.indexOf('*Sumber Referensi:*') !== -1 ||
     msg.text.indexOf('*Sumber:*') !== -1
   ) {
+    recordIgnoredWebhookTrace_({
+      timestamp_wita: formatWita_(new Date()),
+      status: msg.fromMe ? 'IGNORED_FROM_ME' : !msg.text ? 'IGNORED_EMPTY_TEXT' : 'IGNORED_SYSTEM_MSG',
+      reason: msg.fromMe
+        ? 'Diabaikan karena terdeteksi fromMe=true (pesan keluar dari nomor bot).'
+        : !msg.text
+        ? 'Webhook masuk tanpa isi teks pesan (mungkin tipe media/struktur field MiPOS berubah).'
+        : 'Diabaikan karena terdeteksi sebagai pesan otomatis sistem.',
+      chat_type: msg.isGroup ? 'group' : 'private',
+      sender_id: msg.senderId,
+      sender_name: msg.senderName,
+      group_id: msg.groupId,
+      group_name: msg.groupName,
+      from_me: msg.fromMe,
+      text_preview: msg.text.slice(0, 120),
+      payload_keys: buildPayloadKeysSummary_(payload),
+    });
     return jsonResponse_({ ok: true, ignored: true, reason: 'fromMe atau pesan sistem' });
   }
 
@@ -802,7 +866,20 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
   var extracted = extractTriggeredQuestion_(msg.text, routing.trigger);
 
   if (!isQuotaCmd && !extracted.matched) {
-    // Hanya catat diagnostik bila ID Grup Admin belum diatur dan pesan datang dari grup @g.us (untuk bantu deteksi ID grup)
+    recordIgnoredWebhookTrace_({
+      timestamp_wita: formatWita_(new Date()),
+      status: 'IGNORED_NO_KEYWORD',
+      reason: 'Pesan masuk tidak memuat kata pemicu "' + routing.trigger + '".',
+      chat_type: msg.isGroup ? 'group' : 'private',
+      sender_id: msg.senderId,
+      sender_name: msg.senderName,
+      group_id: msg.groupId,
+      group_name: msg.groupName,
+      from_me: msg.fromMe,
+      text_preview: msg.text.slice(0, 120),
+      payload_keys: buildPayloadKeysSummary_(payload),
+    });
+    // Hanya catat diagnostik ke Sheet bila ID Grup Admin belum diatur dan pesan datang dari grup @g.us
     if (!routing.adminGroupId && msg.isGroup && msg.groupId.indexOf('@g.us') !== -1) {
       try {
         var ssCap = getSpreadsheet_();
@@ -824,11 +901,24 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
     return jsonResponse_({ ok: true, ignored: true, reason: 'tanpa kata kunci' });
   }
 
-  var targetDestination = msg.isGroup ? msg.groupId : msg.senderId;
+  var targetDestination = msg.isGroup ? msg.groupId : msg.replyTarget || msg.senderId;
 
   // 5. ANTI-DOUBEL & ANTI-RETRY ATOMIK: Klaim pesan SEBELUM masuk antrean FIFO
   var dedupCheck = claimWebhookMessageOnce_(msg, targetDestination);
   if (!dedupCheck.allowed) {
+    recordIgnoredWebhookTrace_({
+      timestamp_wita: formatWita_(new Date()),
+      status: 'IGNORED_DUPLICATE',
+      reason: dedupCheck.reason,
+      chat_type: msg.isGroup ? 'group' : 'private',
+      sender_id: msg.senderId,
+      sender_name: msg.senderName,
+      group_id: msg.groupId,
+      group_name: msg.groupName,
+      from_me: msg.fromMe,
+      text_preview: msg.text.slice(0, 120),
+      payload_keys: buildPayloadKeysSummary_(payload),
+    });
     return jsonResponse_({
       ok: true,
       ignored: true,
@@ -1048,7 +1138,37 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
         return jsonResponse_({ ok: true, status: 'QUOTA_EXHAUSTED', resetWita: resetWita });
       }
 
-      throw aiErr;
+      logChatInteraction_(ss, {
+        chat_type: msg.isGroup ? 'group' : 'private',
+        sender_id: msg.senderId,
+        sender_name: (msg.senderName || msg.senderId) + ' [' + policy.label + ']',
+        group_id: msg.groupId,
+        group_name: msg.groupName,
+        question: extracted.question,
+        answer: '',
+        citations: '',
+        status: 'ERROR',
+        response_ms: Date.now() - startMs,
+        error_detail: errText.slice(0, 400),
+      });
+
+      recordLastWebhookInfo_(ss, {
+        timestamp_wita: formatWita_(new Date()),
+        status: 'WEBHOOK_ERROR',
+        reason: 'Gagal memproses jawaban: ' + errText.slice(0, 220),
+        chat_type: msg.isGroup ? 'group' : 'private',
+        sender_id: msg.senderId,
+        sender_name: msg.senderName,
+        group_id: msg.groupId,
+        group_name: msg.groupName,
+        from_me: msg.fromMe,
+        text_preview: msg.text.slice(0, 120),
+        payload_keys: payloadKeys,
+        send_ok: false,
+        send_error: errText.slice(0, 240),
+      });
+
+      return jsonResponse_({ ok: false, status: 'ERROR', error: errText });
     }
 
     // 6D. Kirim balasan ke WhatsApp via MiPOS (dengan preview_url: false)
@@ -1153,12 +1273,71 @@ function recordLastWebhookInfo_(ss, infoObj) {
   } catch (e) {}
 }
 
+function recordIgnoredWebhookTrace_(infoObj) {
+  try {
+    CacheService.getScriptCache().put(
+      'duwd_last_webhook_trace_v1',
+      JSON.stringify(infoObj),
+      21600
+    );
+  } catch (e) {}
+}
+
+function loadIgnoredWebhookTrace_() {
+  try {
+    var raw = CacheService.getScriptCache().get('duwd_last_webhook_trace_v1');
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function parseBoolFlag_(val) {
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val !== 0;
+  var s = String(val === null || val === undefined ? '' : val)
+    .trim()
+    .toLowerCase();
+  if (
+    !s ||
+    s === 'false' ||
+    s === '0' ||
+    s === 'no' ||
+    s === 'off' ||
+    s === 'null' ||
+    s === 'undefined'
+  ) {
+    return false;
+  }
+  return s === 'true' || s === '1' || s === 'yes' || s === 'on';
+}
+
+function stripWaJidDomain_(rawJid) {
+  return String(rawJid || '')
+    .trim()
+    .replace(/@s\.whatsapp\.net$/i, '')
+    .replace(/@c\.us$/i, '')
+    .replace(/@lid$/i, '')
+    .replace(/:\d+$/, '');
+}
+
 /**
  * Menormalkan berbagai variasi struktur JSON Webhook MiPOS / ReChat / Baileys.
  */
 function normalizeMiposMessage_(payload) {
   var root = payload && typeof payload === 'object' ? payload : {};
-  var data = root.data && typeof root.data === 'object' ? root.data : root;
+  var data =
+    root.data && typeof root.data === 'object'
+      ? root.data
+      : root.payload && typeof root.payload === 'object'
+      ? root.payload
+      : root;
+
+  if (data.payload && typeof data.payload === 'object' && !Array.isArray(data.payload)) {
+    data = data.payload;
+  } else if (data.msg && typeof data.msg === 'object' && !Array.isArray(data.msg)) {
+    data = data.msg;
+  }
 
   // Dukungan format Baileys messages array (messages[0])
   if (Array.isArray(data.messages) && data.messages[0]) {
@@ -1176,11 +1355,15 @@ function normalizeMiposMessage_(payload) {
   } else if (baileysMsg) {
     text =
       baileysMsg.conversation ||
+      baileysMsg.text ||
+      baileysMsg.body ||
+      baileysMsg.message ||
       (baileysMsg.extendedTextMessage && baileysMsg.extendedTextMessage.text) ||
       (baileysMsg.imageMessage && baileysMsg.imageMessage.caption) ||
       (baileysMsg.videoMessage && baileysMsg.videoMessage.caption) ||
       (baileysMsg.documentMessage && baileysMsg.documentMessage.caption) ||
       (baileysMsg.buttonsResponseMessage && baileysMsg.buttonsResponseMessage.selectedDisplayText) ||
+      (baileysMsg.listResponseMessage && baileysMsg.listResponseMessage.title) ||
       '';
   }
   if (!text) {
@@ -1190,6 +1373,12 @@ function normalizeMiposMessage_(payload) {
         : data.text && typeof data.text === 'object' && typeof data.text.body === 'string'
         ? data.text.body
         : '';
+    var dataBodyVal =
+      typeof data.body === 'string'
+        ? data.body
+        : data.body && typeof data.body === 'object' && typeof data.body.text === 'string'
+        ? data.body.text
+        : '';
     var rootTextVal =
       typeof root.text === 'string'
         ? root.text
@@ -1198,12 +1387,14 @@ function normalizeMiposMessage_(payload) {
         : '';
     text =
       dataTextVal ||
-      data.body ||
+      dataBodyVal ||
       data.pesan ||
       data.content ||
+      data.caption ||
       (data.messageData && data.messageData.text) ||
       (typeof root.message === 'string' ? root.message : '') ||
       rootTextVal ||
+      (typeof root.body === 'string' ? root.body : '') ||
       (typeof root.pesan === 'string' ? root.pesan : '') ||
       '';
   }
@@ -1226,7 +1417,9 @@ function normalizeMiposMessage_(payload) {
 
   var remoteJid = String(
     scannedGroupJid ||
+      keyObj.remoteJidAlt ||
       keyObj.remoteJid ||
+      data.remoteJidAlt ||
       data.remoteJid ||
       data.chat_id ||
       data.chatId ||
@@ -1245,43 +1438,72 @@ function normalizeMiposMessage_(payload) {
       ''
   ).trim();
 
-  var senderRaw = String(
+  // Prioritaskan field nomor telepon asli (*Pn / *Alt) untuk sesi WhatsApp @lid terbaru
+  var phoneJidCandidate = String(
+    keyObj.participantPn ||
+      keyObj.senderPn ||
+      keyObj.participantAlt ||
+      keyObj.remoteJidAlt ||
+      data.participantPn ||
+      data.senderPn ||
+      data.participantAlt ||
+      data.remoteJidAlt ||
+      data.phone ||
+      data.number ||
+      data.wa_number ||
+      root.participantPn ||
+      root.senderPn ||
+      root.phone ||
+      root.number ||
+      ''
+  ).trim();
+
+  var rawParticipantOrFrom = String(
     keyObj.participant ||
       data.participant ||
       data.sender ||
       data.from ||
-      data.phone ||
-      data.number ||
       data.pengirim ||
       root.sender ||
       root.from ||
-      root.phone ||
-      remoteJid ||
       ''
   ).trim();
 
+  var senderRaw = phoneJidCandidate || rawParticipantOrFrom || remoteJid;
+
   var isGroup =
-    Boolean(data.isGroup || data.is_group || root.isGroup || root.is_group) ||
+    parseBoolFlag_(data.isGroup || data.is_group || root.isGroup || root.is_group) ||
     Boolean(scannedGroupJid) ||
     remoteJid.indexOf('@g.us') !== -1 ||
-    senderRaw.indexOf('@g.us') !== -1;
+    rawParticipantOrFrom.indexOf('@g.us') !== -1;
 
   var finalGroupId = isGroup
     ? scannedGroupJid ||
       (remoteJid.indexOf('@g.us') !== -1
         ? remoteJid
-        : senderRaw.indexOf('@g.us') !== -1
-        ? senderRaw
-        : remoteJid || senderRaw)
+        : rawParticipantOrFrom.indexOf('@g.us') !== -1
+        ? rawParticipantOrFrom
+        : remoteJid || rawParticipantOrFrom)
     : '';
 
-  var finalSenderId = senderRaw
-    .replace(/@s\.whatsapp\.net$/i, '')
-    .replace(/@c\.us$/i, '')
-    .replace(/@lid$/i, '');
-
+  var finalSenderId = stripWaJidDomain_(senderRaw);
   if (!finalSenderId && remoteJid && !isGroup) {
-    finalSenderId = remoteJid.replace(/@s\.whatsapp\.net$/i, '').replace(/@c\.us$/i, '');
+    finalSenderId = stripWaJidDomain_(remoteJid);
+  }
+
+  // Untuk balasan japri: pakai nomor telepon jika tersedia; bila pengirim hanya memakai @lid,
+  // pertahankan akhiran @lid agar MiPOS tetap bisa mengirim balik ke chat tersebut.
+  var replyTarget = '';
+  if (!isGroup) {
+    if (phoneJidCandidate) {
+      replyTarget = stripWaJidDomain_(phoneJidCandidate);
+    } else if (/@lid$/i.test(rawParticipantOrFrom)) {
+      replyTarget = rawParticipantOrFrom;
+    } else if (/@lid$/i.test(remoteJid)) {
+      replyTarget = remoteJid;
+    } else {
+      replyTarget = finalSenderId || remoteJid;
+    }
   }
 
   var senderName = String(
@@ -1308,13 +1530,32 @@ function normalizeMiposMessage_(payload) {
       ''
   ).trim();
 
-  var fromMe = Boolean(
-    keyObj.fromMe || data.fromMe || data.from_me || root.fromMe || root.from_me
+  var fromMe = parseBoolFlag_(
+    keyObj.fromMe !== undefined
+      ? keyObj.fromMe
+      : data.fromMe !== undefined
+      ? data.fromMe
+      : data.from_me !== undefined
+      ? data.from_me
+      : root.fromMe !== undefined
+      ? root.fromMe
+      : root.from_me
   );
 
-  var messageId = String(
+  var rawDeviceOrSessionId = String(
+    data.device_id ||
+      data.deviceId ||
+      data.session_id ||
+      data.sessionId ||
+      root.device_id ||
+      root.deviceId ||
+      root.session_id ||
+      root.sessionId ||
+      ''
+  ).trim();
+
+  var candidateId = String(
     keyObj.id ||
-      data.id ||
       data.messageId ||
       data.message_id ||
       data.msgId ||
@@ -1322,14 +1563,20 @@ function normalizeMiposMessage_(payload) {
       data.wamid ||
       root.messageId ||
       root.message_id ||
+      data.id ||
       root.id ||
       ''
   ).trim();
 
+  if (candidateId && rawDeviceOrSessionId && candidateId === rawDeviceOrSessionId) {
+    candidateId = '';
+  }
+
   return {
-    messageId: messageId,
+    messageId: candidateId,
     text: String(text || '').trim(),
     senderId: finalSenderId,
+    replyTarget: replyTarget,
     senderName: senderName,
     groupId: finalGroupId,
     groupName: groupName,
@@ -1377,9 +1624,18 @@ function claimWebhookMessageOnce_(msg, targetDestination) {
   try {
     var cache = CacheService.getScriptCache();
 
-    // 1. Cek berdasarkan messageId unik dari MiPOS/Baileys (TTL 10 menit)
+    // 1. Cek berdasarkan kombinasi messageId + tujuan + isi teks (TTL 10 menit)
+    //    agar ID statis gateway tidak memblokir pertanyaan baru yang berbeda
     if (msg.messageId) {
-      var idKey = 'wh_mid_' + shortHash_(msg.messageId);
+      var idKey =
+        'wh_mid_' +
+        shortHash_(
+          String(targetDestination || '') +
+            '|' +
+            String(msg.messageId) +
+            '|' +
+            normalizeText_(msg.text || '')
+        );
       if (cache.get(idKey)) {
         return {
           allowed: false,
@@ -2450,6 +2706,7 @@ function buildDashboardPayload_(ss) {
     quotaSummary: enrichedQuotaSummary,
     quotaHistory: quotaData.history,
     lastWebhook: lastWebhook,
+    lastWebhookTrace: loadIgnoredWebhookTrace_(),
     apiKeys: apiKeyPoolState.keys,
     apiKeyPool: apiKeyPoolState.summary,
   };
