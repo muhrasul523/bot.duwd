@@ -54,6 +54,7 @@ export function QuotaTab({
   const history = dashboard?.quotaHistory || [];
   const lastWebhook = dashboard?.lastWebhook || null;
   const lastWebhookTrace = dashboard?.lastWebhookTrace || null;
+  const lastStatusWebhook = dashboard?.lastStatusWebhook || null;
 
   async function handleSendQuotaNow() {
     if (!connection.connected) {
@@ -443,7 +444,7 @@ export function QuotaTab({
                   <Webhook className="w-5 h-5 text-[#0071E3] shrink-0 mt-0.5" />
                 </div>
 
-                {!lastWebhook && !lastWebhookTrace ? (
+                {!lastWebhook && !lastWebhookTrace && !lastStatusWebhook ? (
                   <div className="pt-2 space-y-2 text-xs sm:text-sm text-slate-600 leading-relaxed">
                     <p className="font-semibold text-amber-800 flex items-center gap-1.5">
                       <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -541,27 +542,52 @@ export function QuotaTab({
                     ) : null}
 
                     {lastWebhookTrace && (
-                      <div className="rounded-2xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs space-y-1">
+                      <div
+                        className={`rounded-2xl border px-3.5 py-2.5 text-xs space-y-1 ${
+                          lastWebhookTrace.status === 'WEBHOOK_TEST'
+                            ? 'border-emerald-200 bg-emerald-50/70'
+                            : lastWebhookTrace.status === 'WEBHOOK_CRASH'
+                            ? 'border-rose-200 bg-rose-50/70'
+                            : 'border-amber-200 bg-amber-50/70'
+                        }`}
+                      >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-amber-900">
-                            Jejak Webhook Terabaikan Terakhir ({lastWebhookTrace.status})
+                          <span
+                            className={`font-semibold ${
+                              lastWebhookTrace.status === 'WEBHOOK_TEST'
+                                ? 'text-emerald-900'
+                                : lastWebhookTrace.status === 'WEBHOOK_CRASH'
+                                ? 'text-rose-900'
+                                : 'text-amber-900'
+                            }`}
+                          >
+                            Jejak Pesan Masuk / Tes Terakhir ({lastWebhookTrace.status})
                           </span>
-                          <span className="font-mono text-[11px] text-amber-800 tabular-nums">
+                          <span className="font-mono text-[11px] text-slate-700 tabular-nums">
                             {lastWebhookTrace.timestamp_wita}
                           </span>
                         </div>
-                        <p className="text-amber-900/90 break-words">{lastWebhookTrace.reason}</p>
+                        <p className="text-slate-800 break-words">{lastWebhookTrace.reason}</p>
                         {lastWebhookTrace.text_preview && (
-                          <p className="text-amber-800/80 break-words">
+                          <p className="text-slate-700 break-words">
                             Pesan: &ldquo;{lastWebhookTrace.text_preview}&rdquo; ·{' '}
                             {lastWebhookTrace.sender_name || lastWebhookTrace.sender_id || '-'}
                           </p>
                         )}
                         {lastWebhookTrace.payload_keys && (
-                          <p className="font-mono text-[11px] text-amber-800/80 break-all">
+                          <p className="font-mono text-[11px] text-slate-600 break-all">
                             Field: {lastWebhookTrace.payload_keys}
                           </p>
                         )}
+                      </div>
+                    )}
+
+                    {lastStatusWebhook && (
+                      <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-3 py-2 text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2">
+                        <span>{lastStatusWebhook.reason}</span>
+                        <span className="font-mono tabular-nums text-slate-500">
+                          {lastStatusWebhook.timestamp_wita}
+                        </span>
                       </div>
                     )}
                   </div>

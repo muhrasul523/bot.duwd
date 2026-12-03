@@ -613,9 +613,25 @@ function doPost(e) {
     // Routing 2: Webhook Pesan Masuk WhatsApp dari MiPOS (wa.mipos.id / ReChat)
     return handleMiposWebhook_(payload, e && e.parameter ? e.parameter : {}, startMs);
   } catch (err) {
+    var errMessage = err && err.message ? err.message : String(err);
+    try {
+      recordIgnoredWebhookTrace_({
+        timestamp_wita: formatWita_(new Date()),
+        status: 'WEBHOOK_CRASH',
+        reason: 'Error internal doPost: ' + errMessage.slice(0, 220),
+        chat_type: 'unknown',
+        sender_id: '',
+        sender_name: '',
+        group_id: '',
+        group_name: '',
+        from_me: false,
+        text_preview: '',
+        payload_keys: '',
+      });
+    } catch (logErr) {}
     return jsonResponse_({
       ok: false,
-      error: err && err.message ? err.message : String(err),
+      error: errMessage,
       timeWita: formatWita_(new Date()),
     });
   }
@@ -804,18 +820,35 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
     return jsonResponse_({ ok: false, error: 'Webhook secret tidak valid.' });
   }
 
-  // 2. Abaikan event non-pesan-masuk secara instan (dengan jejak cache ringan)
+  // 2. Tangani event tes webhook & abaikan event status non-pesan-masuk secara terpisah
+  //    agar message.status / device.status tidak menimpa jejak pesan masuk!
   var eventName = String(payload.event || payload.eventName || '').toLowerCase().trim();
+  if (eventName === 'webhook.test' || eventName === 'test') {
+    recordIgnoredWebhookTrace_({
+      timestamp_wita: formatWita_(new Date()),
+      status: 'WEBHOOK_TEST',
+      reason: 'Sinyal Kirim Tes dari dashboard ReChat / MiPOS berhasil diterima dengan benar.',
+      chat_type: msg.isGroup ? 'group' : 'private',
+      sender_id: msg.senderId,
+      sender_name: msg.senderName,
+      group_id: msg.groupId,
+      group_name: msg.groupName,
+      from_me: false,
+      text_preview: msg.text.slice(0, 120),
+      payload_keys: buildPayloadKeysSummary_(payload),
+    });
+    return jsonResponse_({ ok: true, received: eventName, timeWita: formatWita_(new Date()) });
+  }
   if (
     eventName &&
-    /(?:^|[._-])(ack|receipt|presence|connection|typing|outbound|messages?\.update|status\.update|message\.ack)(?:$|[._-])/i.test(
+    /(?:^|[._-])(ack|receipt|presence|connection|typing|outbound|messages?\.update|status\.update|message\.ack|messages?\.status|device\.status)(?:$|[._-])/i.test(
       eventName
     )
   ) {
-    recordIgnoredWebhookTrace_({
+    recordStatusWebhookTrace_({
       timestamp_wita: formatWita_(new Date()),
       status: 'IGNORED_EVENT',
-      reason: 'Event webhook diabaikan: "' + eventName + '" (bukan event pesan masuk).',
+      reason: 'Event status "' + eventName + '" diterima & diabaikan (bukan pesan masuk).',
       chat_type: msg.isGroup ? 'group' : 'private',
       sender_id: msg.senderId,
       sender_name: msg.senderName,
@@ -825,7 +858,7 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       text_preview: msg.text.slice(0, 120),
       payload_keys: buildPayloadKeysSummary_(payload),
     });
-    return jsonResponse_({ ok: true, ignored: true, reason: 'event non-pesan-masuk: ' + eventName });
+    return jsonResponse_({ ok: true, ignored: true, reason: 'event status: ' + eventName });
   }
 
   // 3. Abaikan pesan dari bot sendiri, teks kosong, atau pesan balasan sistem secara instan
@@ -1292,6 +1325,25 @@ function loadIgnoredWebhookTrace_() {
   }
 }
 
+function recordStatusWebhookTrace_(infoObj) {
+  try {
+    CacheService.getScriptCache().put(
+      'duwd_last_status_trace_v1',
+      JSON.stringify(infoObj),
+      21600
+    );
+  } catch (e) {}
+}
+
+function loadStatusWebhookTrace_() {
+  try {
+    var raw = CacheService.getScriptCache().get('duwd_last_status_trace_v1');
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
 function parseBoolFlag_(val) {
   if (typeof val === 'boolean') return val;
   if (typeof val === 'number') return val !== 0;
@@ -1370,8 +1422,8 @@ function normalizeMiposMessage_(payload) {
     var dataTextVal =
       typeof data.text === 'string'
         ? data.text
-        : data.text && typeof data.text === 'object' && typeof data.text.body === 'string'
-        ? data.text.body
+        : data.text && typeof data.text === 'object'
+        ? data.text.body || data.text.text || data.text.caption || data.text.content || ''
         : '';
     var dataBodyVal =
       typeof data.body === 'string'
@@ -1507,12 +1559,15 @@ function normalizeMiposMessage_(payload) {
   }
 
   var senderName = String(
-    data.senderName ||
+    data.from_name ||
+      data.fromName ||
+      data.senderName ||
       data.sender_name ||
       data.pushName ||
       data.push_name ||
       data.name ||
       data.nama ||
+      root.from_name ||
       root.senderName ||
       root.pushName ||
       root.name ||
@@ -2707,6 +2762,7 @@ function buildDashboardPayload_(ss) {
     quotaHistory: quotaData.history,
     lastWebhook: lastWebhook,
     lastWebhookTrace: loadIgnoredWebhookTrace_(),
+    lastStatusWebhook: loadStatusWebhookTrace_(),
     apiKeys: apiKeyPoolState.keys,
     apiKeyPool: apiKeyPoolState.summary,
   };

@@ -231,6 +231,7 @@ export interface DashboardPayload {
   quotaHistory?: QuotaUsageRecord[];
   lastWebhook?: LastWebhookDiagnostic | null;
   lastWebhookTrace?: LastWebhookDiagnostic | null;
+  lastStatusWebhook?: LastWebhookDiagnostic | null;
   apiKeys?: ApiKeyRecord[];
   apiKeyPool?: ApiKeyPoolSummary;
 }
