@@ -6,7 +6,8 @@ export type AppTab =
   | 'validator'
   | 'quota'
   | 'logs'
-  | 'settings';
+  | 'settings'
+  | 'blueprints';
 
 export type DocumentStatus = 'ACTIVE' | 'INACTIVE';
 

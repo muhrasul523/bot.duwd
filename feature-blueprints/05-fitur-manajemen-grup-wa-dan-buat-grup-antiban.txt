@@ -1,0 +1,71 @@
+================================================================================
+MODUL 05: MANAJEMEN GRUP WA, PARSER PESERTA & BUAT GRUP MASSAL ANTI-BAN
+================================================================================
+Kategori     : Manajemen Grup WhatsApp (Wapisender)
+Cocok Untuk  : Organisasi, panitia event, komunitas, koordinasi banyak grup WA
+
+--------------------------------------------------------------------------------
+1. DAFTAR GRUP & DETAIL PESERTA LENGKAP
+--------------------------------------------------------------------------------
+- Endpoint Wapisender:
+  * Daftar Grup   : `GET /api/groups?api_key=...&device_key=...`
+  * Detail Grup   : `GET /api/groups/{groupJid}?api_key=...&device_key=...`
+    PENTING: Kirim `{groupJid}` secara MENTAH (`120363...@g.us`, JANGAN
+    di-encode `%40` menjadi `%40g.us` kecuali sebagai fallback terakhir!).
+- Parser Respons Universal (Tahan Perubahan Format API):
+  * Unwrap objek grup dari `data.group`, `data.info`, `data.data`, `group`,
+    `info`, `data`, atau root.
+  * Dukung nama field huruf kecil (`jid`, `name`, `subject`, `participants`,
+    `admin`, `super_admin`, `phone`) MAUPUN format Go/Whatsmeow PascalCase
+    (`JID`, `Name`, `Subject`, `Topic`, `OwnerJID`, `Participants`,
+    `PhoneNumber`, `LID`, `IsAdmin`, `IsSuperAdmin`, `DisplayName`).
+  * Gabungkan nama peserta otomatis dengan Direktori Pengurus (Google Sheets)
+    dan tampilkan peran (`Pemilik / Super Admin`, `Admin`, `Anggota`).
+- Fitur di Panel Detail Grup:
+  * Buka grup langsung via ID (`@g.us`) jika daftar grup sedang lambat.
+  * Pencarian peserta, Salin semua nomor, Download Excel (.xlsx) peserta,
+    dan tombol 1-klik "Cek Keaktifan Nomor Peserta" (kirim ke Tab Cek Nomor).
+  * Tambah peserta ke grup yang sudah ada, jadikan/copot admin, atau keluarkan.
+  * Kelola Permintaan Gabung (Join Requests: Approve / Reject).
+  * Analisis Keaktifan Anggota Grup (hitung jumlah pesan per nomor secara ringan
+    di cache/memori tanpa menyimpan isi percakapan pribadi).
+
+--------------------------------------------------------------------------------
+2. BUAT GRUP BARU + TAMBAH PESERTA BATCH ANTI-BAN (SAVED & UNSAVED)
+--------------------------------------------------------------------------------
+- Endpoint Wapisender:
+  * Buat Grup        : `POST /api/groups/create`
+  * Tambah Peserta   : `POST /api/groups/{groupJid}/participants` (`action: "add"`)
+  * Link Undangan    : `GET /api/groups/{groupJid}/invite-link`
+- Solusi Pengaman Anti-Ban (Wajib Diikuti):
+  1) Jangan masukkan puluhan nomor sekaligus saat membuat grup!
+     Buat grup dengan 1–3 peserta awal saja (sebaiknya nomor yang sudah
+     saling simpan kontak), lalu tambahkan sisanya secara bertahap.
+  2) Mode Batch Bertahap:
+     - Ukuran batch dapat diatur (default aman: 3–5 nomor per batch).
+     - Jeda acak (random jitter delay) antar batch (misal 8–15 detik) agar
+       tidak terdeteksi pola bot spam oleh WhatsApp.
+  3) Penanganan Nomor Belum Disave (Unsaved) / Privasi Grup Ketat:
+     - Jika WhatsApp menolak memasukkan nomor tertentu (kode privasi/belum
+       disave), sistem otomatis mengambil Link Undangan Grup (`invite-link`)
+       dan (opsional) mengirim pesan undangan personal secara sopan dengan jeda
+       aman ke nomor yang gagal masuk otomatis.
+- Sumber Daftar Peserta:
+  * Input manual / paste teks bebas (ekstrak nomor Indonesia otomatis ke 62...).
+  * Impor Excel/CSV (dengan template .xlsx siap unduh).
+  * Teruskan langsung daftar nomor aktif dari Tab Cek Nomor.
+
+--------------------------------------------------------------------------------
+3. TETAP BERJALAN DI BACKGROUND ANTAR TAB + RIWAYAT GRUP DIBUAT
+--------------------------------------------------------------------------------
+- Komponen `GroupsTab` HARUS tetap ter-mount di DOM (gunakan `hidden` / `block`,
+  BUKAN conditional unmount) sehingga ketika pengguna berpindah ke tab lain
+  saat antrean penambahan peserta masih berlangsung, proses TIDAK berhenti!
+- Tampilkan banner progres live di bagian atas layar ketika proses sedang
+  berjalan dan pengguna sedang membuka tab lain, lengkap dengan tombol
+  "Lihat Progres" untuk kembali ke Tab Grup WA.
+- Simpan riwayat grup yang dibuat (`localStorage` maks 30 entri) dan tampilkan
+  langsung di panel **Riwayat Grup yang Dibuat** (status `Berjalan` / `Selesai`
+  / `Dihentikan` / `Gagal`, jumlah peserta berhasil, Group JID, dan tombol
+  1-klik "Lihat Peserta").
+================================================================================

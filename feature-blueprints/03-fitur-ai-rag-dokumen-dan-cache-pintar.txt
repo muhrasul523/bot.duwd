@@ -1,0 +1,69 @@
+================================================================================
+MODUL 03: FITUR AI BERBASIS DOKUMEN (RAG) + CACHE PINTAR + SMALL-TALK 0-TOKEN
+================================================================================
+Kategori     : Kecerdasan Buatan (Gemini RAG) & Arsip Pengetahuan
+Cocok Untuk  : Chatbot layanan informasi, customer service, asisten arsip kantor
+
+--------------------------------------------------------------------------------
+1. SUMBER PENGETAHUAN MULTI-FORMAT (GOOGLE DRIVE & LINK)
+--------------------------------------------------------------------------------
+Mendukung 5 mode sumber dokumen yang dicatat pada Sheet `Documents` dan
+potongan teksnya disimpan pada Sheet `Chunks`:
+1) Unggah File ke Google Drive:
+   - PDF (ekstrak teks otomatis via Google Drive OCR / konversi Docs sementara)
+   - DOCX / DOC (konversi Google Docs sementara lalu ambil teks)
+   - XLSX / CSV (baca baris & kolom jadi teks terstruktur)
+   - TXT / MD (baca teks langsung)
+2) Link Google Sheets (baca langsung via SpreadsheetApp, dukung multi-sheet).
+3) Link Google Docs (baca langsung via DocumentApp).
+4) Link Google Slides (baca teks seluruh slide via SlidesApp).
+5) Link Halaman Web Publik (ambil HTML via UrlFetchApp, bersihkan tag script/style).
+
+Fitur manajemen dokumen:
+- Status `ACTIVE` / `INACTIVE` (dokumen nonaktif tidak ikut dicari AI).
+- Kolom `citation_title` (nama sumber rapi yang ditampilkan di sitasi jawaban).
+- Tombol Sinkronisasi Ulang (Re-index) dan Hapus Dokumen + Chunks + File Drive.
+- Unggahan file besar dari Frontend dilengkapi indikator progres bertahap.
+
+--------------------------------------------------------------------------------
+2. CHUNKING & RETRIEVAL (PENCARIAN POTONGAN RELEVAN)
+--------------------------------------------------------------------------------
+- Pecah teks dokumen panjang menjadi potongan (chunks) berukuran ~900-1.200
+  karakter dengan overlap ~150 karakter agar konteks antar paragraf tidak putus.
+- Saat pertanyaan masuk:
+  * Hitung skor relevansi (BM25 / pencocokan kata kunci + frasa + bobot judul)
+    terhadap seluruh chunks dari dokumen berstatus `ACTIVE`.
+  * Ambil top-N chunks sesuai batas peran (`max_context_chunks`, misal 8-12 untuk
+    Admin/Super Admin, 6 untuk Publik) agar hemat token input dan jawaban akurat.
+
+--------------------------------------------------------------------------------
+3. ATURAN JAWABAN AI KETAT SUMBER + SAPAAN UMUM SOPAN
+--------------------------------------------------------------------------------
+- Prompt Sistem Wajib:
+  * Seluruh jawaban faktual HARUS bersumber dari potongan dokumen yang disediakan.
+  * Dilarang keras mengarang informasi, angka, tanggal, atau aturan yang tidak ada
+    di dokumen.
+  * Jika informasi tidak ditemukan di dokumen, jawab jujur menggunakan pesan
+    `not_found_message` yang bisa dikustomisasi di Pengaturan.
+  * Sertakan daftar `*Sumber Referensi:*` dari `citation_title` dokumen yang dipakai.
+- Kondisi Khusus Small-Talk / Sapaan Umum (0-Token Instan):
+  * Pertanyaan ringan non-dokumen seperti "Assalamualaikum", "Selamat pagi",
+    "Apa kabar", "Halo", "Apakah kamu aktif?", "Terima kasih", "Siapa kamu?"
+    langsung dijawab secara sopan, ramah, dan instan TANPA memanggil API Gemini
+    (0 token, respon < 1 detik, hemat kuota harian).
+  * Tetap bisa diaktifkan/dinonaktifkan lewat pengaturan `smalltalk_enabled`.
+
+--------------------------------------------------------------------------------
+4. PENGHEMATAN KUOTA: ANSWER CACHE & FOLLOW-UP MEMORY
+--------------------------------------------------------------------------------
+- Answer Cache (`answer_cache_enabled`):
+  * Simpan pasangan hash(pertanyaan_ternormalisasi + versi_dokumen) -> jawaban
+    di CacheService selama beberapa jam.
+  * Jika ada orang lain menanyakan hal yang sama persis, bot langsung menjawab
+    dari cache (0 token, super cepat). Cache otomatis tidak berlaku saat ada
+    dokumen baru diunggah/diubah.
+- Follow-Up Memory (`followup_memory_enabled`):
+  * Simpan 2-3 giliran tanya-jawab terakhir per pengguna/grup di CacheService
+    (durasi ~15 menit) agar penanya bisa bertanya lanjutan seperti
+    "Kalau syarat nomor 3 maksudnya bagaimana?" tanpa mengulang konteks awal.
+================================================================================

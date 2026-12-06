@@ -1,0 +1,82 @@
+================================================================================
+MODUL 01: ARSITEKTUR GOOGLE APPS SCRIPT + SHEETS + DRIVE + GITHUB PAGES
+================================================================================
+Kategori     : Fondasi Sistem & Deployment
+Cocok Untuk  : Semua aplikasi web dashboard berbasis React/Vite + Google Apps Script
+Cara Pakai   : Unggah file .txt ini ke proyek aplikasi baru Anda lalu minta sistem
+               menerapkan arsitektur pemisahan Frontend-Backend yang sama persis.
+
+--------------------------------------------------------------------------------
+1. PEMISAHAN TEGAS FRONTEND & BACKEND
+--------------------------------------------------------------------------------
+- Frontend:
+  * React + TypeScript + Tailwind CSS v4 + Vite (SPA).
+  * Di-deploy ke GitHub Pages (mendukung domain kustom via public/CNAME).
+  * Tidak menyimpan API Key rahasia atau logika database di browser.
+  * Seluruh komunikasi data ke backend melalui HTTPS POST ke URL Web App
+    Google Apps Script (GAS) dengan Content-Type: text/plain;charset=utf-8
+    (untuk menghindari preflight CORS di Google Apps Script).
+  * Menyimpan URL Web App GAS di localStorage, sedangkan ADMIN_TOKEN hanya
+    disimpan di memori sesi (state) + dukungan autofill browser password manager.
+
+- Backend (code.gs di Google Apps Script):
+  * Terikat (bound) pada Google Sheets sebagai database utama dan terhubung ke
+    folder Google Drive via ID/URL folder yang bisa diubah dari Pengaturan.
+  * File code.gs disertakan utuh di root repositori GitHub agar mudah disalin
+    langsung ke editor Google Apps Script.
+  * Fungsi entry point utama:
+    - doGet(e)  : Health check & informasi versi backend.
+    - doPost(e) : Router utama untuk:
+                  1) Webhook WhatsApp masuk (tanpa adminToken, opsional ?secret=).
+                  2) API Dashboard Admin (wajib verifikasi adminToken constant-time).
+
+--------------------------------------------------------------------------------
+2. KEAMANAN & INTEGRITAS DATA DI GOOGLE SHEETS (code.gs)
+--------------------------------------------------------------------------------
+- Pemetaan Kolom Dinamis (Wajib):
+  * Dilarang keras memakai indeks kolom angka statis (misal row[3]).
+  * Selalu baca baris header (baris 1), buat peta { nama_header: index },
+    dan otomatis tambahkan kolom yang belum ada bila aplikasi diperbarui.
+- LockService Anti-Bentrok:
+  * Selalu bungkus operasi tulis kritis (append log, update dokumen,
+    update kuota, antrean webhook FIFO) dengan LockService.getScriptLock()
+    (waitLock 20–28 detik) dan selalu releaseLock() di blok finally.
+- Proteksi Format Nomor HP & ID Unik:
+  * Normalisasi nomor WhatsApp ke format 628... (hilangkan +, spasi, tanda hubung).
+  * Simpan nomor HP / ID grup sebagai teks agar Google Sheets tidak mengubahnya
+    menjadi notasi ilmiah (6.28E+12).
+- Rahasia di Script Properties (PropertiesService.getScriptProperties()):
+  * ADMIN_TOKEN       : Token login admin dashboard.
+  * WEBHOOK_SECRET    : Rahasia opsional query ?secret=... pada URL webhook.
+  * GEMINI_API_KEY    : API Key cadangan / fallback Gemini.
+  * WAPISENDER_API_KEY: API Key gateway Wapisender.
+  * MIPOS_API_KEY     : API Key gateway ReChat/MiPOS (cadangan).
+
+--------------------------------------------------------------------------------
+3. STANDAR WAJIB GITHUB PAGES (ANTI LAYAR PUTIH & SEO WHATSAPP)
+--------------------------------------------------------------------------------
+a) vite.config.ts:
+   - Wajib gunakan `base: './'` agar asset JS/CSS tidak 404 di subpath/custom domain.
+b) Workflow Deploy (.github/workflows/deploy.yml):
+   - Build otomatis dengan `npm ci && npm run build` lalu deploy folder `dist/`
+     menggunakan `actions/upload-pages-artifact` dan `actions/deploy-pages`.
+c) Penanganan 404 & Domain Kustom:
+   - Sertakan `public/404.html` yang redirect aman ke root aplikasi.
+   - Sertakan `public/CNAME` jika memakai domain kustom (contoh: bot.domain.id).
+d) ErrorBoundary React:
+   - Bungkus `<App />` dengan komponen `ErrorBoundary` agar error runtime tidak
+     menghasilkan layar putih kosong; tampilkan tombol muat ulang & detail error.
+e) Favicon & Preview WhatsApp Besar:
+   - Sertakan `public/favicon.svg` + dukungan upload favicon kustom dari Pengaturan.
+   - Sertakan meta tag Open Graph lengkap (`og:title`, `og:description`, `og:type`,
+     `og:url`, `og:image`, `og:image:width=1200`, `og:image:height=630`) dan
+     Twitter Card `summary_large_image` beserta gambar preview di `public/`.
+
+--------------------------------------------------------------------------------
+4. TATA LETAK DASHBOARD MODERN
+--------------------------------------------------------------------------------
+- Gunakan navigasi Sidebar Kiri tetap pada desktop (`w-60`) + Drawer geser pada HP.
+- Area konten utama lebar penuh (97% layar) agar nyaman untuk tabel peserta,
+  log percakapan, pratinjau dokumen, dan form pengaturan tanpa ruang kosong berlebih.
+- Angka dan metrik wajib memakai `tabular-nums` (rata vertikal).
+================================================================================

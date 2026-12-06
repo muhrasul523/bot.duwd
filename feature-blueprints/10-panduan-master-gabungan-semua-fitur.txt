@@ -1,0 +1,66 @@
+================================================================================
+MODUL 10: BLUEPRINT MASTER GABUNGAN (RINGKASAN LENGKAP SEMUA FITUR SISTEM)
+================================================================================
+Kategori     : Panduan Master Full-System
+Cocok Untuk  : Membangun ulang seluruh sistem portal Bot WA + AI + Grup Manager
+               dari nol dalam satu kali unggah ke proyek baru.
+
+--------------------------------------------------------------------------------
+RINGKASAN ARSITEKTUR END-TO-END
+--------------------------------------------------------------------------------
+1. Frontend (React + TypeScript + Tailwind CSS v4 + Vite -> GitHub Pages):
+   - Layout modern: Sidebar Navigasi Kiri tetap (`w-60`, drawer di HP) +
+     Area Konten Lebar Penuh (~97% layar) + Header kontekstual tipis.
+   - Siap GitHub Pages sejak awal: `vite.config.ts` (`base: './'`),
+     `.github/workflows/deploy.yml`, `public/404.html`, `public/CNAME`,
+     `public/favicon.svg`, meta tag Open Graph WhatsApp 1200x630, `ErrorBoundary`.
+   - Menu Utama:
+     * Ringkasan     : KPI real-time (Dokumen aktif, Chunks, Total Chat, Kuota,
+                       Status Gateway, Diagnostik Webhook).
+     * Dokumen       : Upload multi-format ke Drive (PDF/DOCX/XLSX/TXT) + Link
+                       Google Sheets/Docs/Slides/Web + Re-index + Toggle Aktif.
+     * Uji Bot       : Simulasi tanya AI + Sitasi + Latensi tanpa kirim WA.
+     * Grup WA       : Daftar grup & peserta lengkap (raw JID + Whatsmeow parser),
+                       kelola admin/peserta/join request, analisis keaktifan,
+                       Buat Grup Baru + Tambah Peserta Batch Anti-Ban (saved &
+                       unsaved + invite-link fallback), tetap berjalan saat pindah
+                       tab + Riwayat Grup Dibuat.
+     * Cek Nomor     : Validasi massal nomor WA (`/api/device/validate` array
+                       `phones: [...]`) dari Manual, Excel/CSV + Template, Scrap
+                       Grup, atau Pengurus; filter Aktif/Tidak Aktif; Export Excel;
+                       kirim nomor aktif langsung ke Buat Grup.
+     * Kuota         : Monitoring request/token/WA harian + Pool Multi API Key
+                       Gemini dengan rotasi otomatis & cooldown anti-429.
+     * Riwayat       : Audit log percakapan WA & uji web + diagnostik webhook.
+     * Pengaturan    : Koneksi GAS + Dual Provider WA (Wapisender default +
+                       ReChat/MiPOS) + Pengaturan Grup Admin Bot (terpusat 1
+                       tempat) + Kata Kunci Pemicu + Hak Akses Peran + Favicon.
+     * Modul (.TXT)  : Pustaka blueprint fitur siap pratinjau, salin, & unduh.
+
+2. Backend (code.gs di Google Apps Script + Google Sheets + Google Drive):
+   - Sheet Otomatis (pemetaan header dinamis + LockService):
+     `Settings`, `Documents`, `Chunks`, `ChatLogs`, `RateLimits`, `QuotaUsage`,
+     `ApiKeys`.
+   - Script Properties (rahasia aman di server):
+     `ADMIN_TOKEN`, `WEBHOOK_SECRET`, `GEMINI_API_KEY`, `WAPISENDER_API_KEY`,
+     `MIPOS_API_KEY`.
+   - Webhook Pintar (`doPost`):
+     * Fast-path filter tanpa buka Sheet untuk chat non-trigger.
+     * Anti-duplikat atomik + Antrean FIFO Global.
+     * Quote tepat ke pesan penanya (`quoted_id` + `quoted_participant`).
+     * Reaksi cerdas: `⏳` saat proses AI -> berubah ke `✅` saat terkirim ->
+       hapus otomatis jika gagal -> hanya 1 `✅` terakhir per percakapan ->
+       otomatis hapus `✅` 2 menit setelah penanya menanggapi balik (via
+       `cleanupExpiredCheckmarkReactions`).
+     * Small-talk sopan 0-token + Answer Cache + Follow-up Memory.
+     * Perintah `cek kuota` langsung di Grup Admin WA.
+
+--------------------------------------------------------------------------------
+TIPS IMPLEMENTASI DI PROYEK BARU
+--------------------------------------------------------------------------------
+- Jika hanya membutuhkan fitur tertentu (misal hanya Buat Grup Anti-Ban & Cek
+  Nomor WA), cukup unggah file Modul 01 + Modul 02 + Modul 05 + Modul 06 saja
+  agar hasil pembangunan proyek baru jauh lebih fokus, cepat, dan bersih.
+- Jika ingin membangun kloningan penuh untuk instansi/divisi lain, unggah file
+  Modul 10 ini bersama modul spesifik yang ingin Anda modifikasi aturannya.
+================================================================================

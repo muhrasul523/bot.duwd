@@ -973,6 +973,14 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
   var isQuotaCmd = isAdminGroupQuotaCommand_(msg, routing.adminGroupId, routing.quotaKeywords);
   var extracted = extractTriggeredQuestion_(msg.text, routing.trigger);
 
+  // 4B. Siklus Reaksi Centang Hijau (✅) Pintar:
+  //     - Jika penanya menanggapi balik (chat biasa tanpa kata kunci), jadwalkan hapus ✅ otomatis 2 menit lagi.
+  //     - Jika penanya mengajukan pertanyaan baru (dengan kata kunci), hapus ✅ lama sekarang agar hanya 1 ✅ terakhir.
+  //     - Sekaligus bersihkan ✅ lain yang sudah melewati batas 2 menit.
+  try {
+    handleAskerIncomingMessageForCheckmarks_(msg, Boolean(extracted.matched));
+  } catch (chkErr) {}
+
   if (!isQuotaCmd && !extracted.matched) {
     recordIgnoredWebhookTrace_({
       timestamp_wita: formatWita_(new Date()),
@@ -1248,6 +1256,24 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
         senderName: msg.senderName,
       });
     } catch (aiErr) {
+      // Hapus reaksi ⏳ bila pemrosesan AI gagal agar tidak menggantung di pesan penanya
+      if (
+        reactionSentAtMs > 0 &&
+        getActiveWaProvider_(settings) === 'wapisender' &&
+        msg.messageId &&
+        effectiveSenderJid
+      ) {
+        try {
+          sendWapisenderReaction_(
+            settings,
+            targetDestination,
+            msg.isGroup,
+            msg.messageId,
+            effectiveSenderJid,
+            ''
+          );
+        } catch (errClearReact) {}
+      }
       var errText = String(aiErr && aiErr.message ? aiErr.message : aiErr);
       var isQuotaErr =
         errText.indexOf('429') !== -1 ||
@@ -1387,7 +1413,7 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       if (sendResult.ok) {
         try {
           Utilities.sleep(1200);
-          sendWapisenderReaction_(
+          var doneReactRes = sendWapisenderReaction_(
             settings,
             targetDestination,
             msg.isGroup,
@@ -1395,6 +1421,21 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
             effectiveSenderJid,
             '✅'
           );
+          if (doneReactRes && doneReactRes.ok) {
+            var chkConvKey = buildCheckmarkConvKey_(
+              msg.isGroup,
+              targetDestination,
+              msg.senderId || effectiveSenderJid
+            );
+            registerActiveCheckmarkReaction_(
+              settings,
+              chkConvKey,
+              targetDestination,
+              msg.isGroup,
+              msg.messageId,
+              effectiveSenderJid
+            );
+          }
         } catch (doneReactErr) {}
       } else if (reactionSentAtMs > 0) {
         try {
@@ -2614,6 +2655,278 @@ function sendWapisenderReaction_(settings, target, isGroup, messageId, senderJid
   return wapisenderApiRequest_(settings, 'POST', '/message/reaction', payload, null, {
     max429Retries: 0,
   });
+}
+
+/**
+ * ============================================================================
+ * MANAJEMEN SIKLUS REAKSI CENTANG HIJAU (✅) OTOMATIS
+ * - Maksimal hanya 1 reaksi ✅ aktif (yang terakhir) per percakapan penanya.
+ * - Jika penanya menanggapi balik, reaksi ✅ otomatis dihapus 2 menit kemudian.
+ * ============================================================================
+ */
+var ACTIVE_CHECKMARKS_PROP_KEY_ = 'DUWD_ACTIVE_CHECKMARKS_V1';
+var CHECKMARK_CLEAR_DELAY_MS_ = 2 * 60 * 1000; // 2 menit setelah penanya menanggapi balik
+
+function buildCheckmarkConvKey_(isGroup, chatTarget, senderIdOrJid) {
+  var targetClean = String(chatTarget || '').trim();
+  var chatScope = isGroup
+    ? 'grp:' + targetClean
+    : 'prv:' + (normalizeWaNumber_(targetClean) || targetClean);
+  var senderScope =
+    normalizeWaNumber_(senderIdOrJid) || String(senderIdOrJid || '').trim();
+  return chatScope + '|' + senderScope;
+}
+
+function loadActiveCheckmarksMap_() {
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(ACTIVE_CHECKMARKS_PROP_KEY_);
+    if (!raw) return {};
+    var parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') return parsed;
+  } catch (e) {}
+  return {};
+}
+
+function saveActiveCheckmarksMap_(map) {
+  try {
+    var safeMap = map && typeof map === 'object' ? map : {};
+    var now = Date.now();
+    var maxAgeMs = 7 * 24 * 60 * 60 * 1000;
+    var keys = Object.keys(safeMap);
+    // Pangkas entri kadaluarsa > 7 hari
+    for (var i = 0; i < keys.length; i++) {
+      var rec = safeMap[keys[i]];
+      if (!rec || !rec.messageId || (rec.answeredAtMs && now - rec.answeredAtMs > maxAgeMs)) {
+        delete safeMap[keys[i]];
+      }
+    }
+    // Batasi maksimal 120 entri terbaru agar ScriptProperties tetap sangat ringan
+    var remainKeys = Object.keys(safeMap);
+    if (remainKeys.length > 120) {
+      remainKeys.sort(function (a, b) {
+        return Number((safeMap[b] && safeMap[b].answeredAtMs) || 0) - Number((safeMap[a] && safeMap[a].answeredAtMs) || 0);
+      });
+      for (var k = 120; k < remainKeys.length; k++) {
+        delete safeMap[remainKeys[k]];
+      }
+    }
+    PropertiesService.getScriptProperties().setProperty(
+      ACTIVE_CHECKMARKS_PROP_KEY_,
+      JSON.stringify(safeMap)
+    );
+  } catch (e) {}
+}
+
+function scheduleCheckmarkCleanupTrigger_(delayMs) {
+  try {
+    if (typeof ScriptApp === 'undefined') return false;
+    var triggers = ScriptApp.getProjectTriggers();
+    for (var i = 0; i < triggers.length; i++) {
+      if (triggers[i].getHandlerFunction() === 'cleanupExpiredCheckmarkReactions') {
+        try {
+          ScriptApp.deleteTrigger(triggers[i]);
+        } catch (delErr) {}
+      }
+    }
+    var waitMs = Math.max(60000, Number(delayMs || CHECKMARK_CLEAR_DELAY_MS_));
+    ScriptApp.newTrigger('cleanupExpiredCheckmarkReactions')
+      .timeBased()
+      .after(waitMs)
+      .create();
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function registerActiveCheckmarkReaction_(settings, convKey, target, isGroup, messageId, senderJid) {
+  if (!convKey || !messageId) return;
+  var map = loadActiveCheckmarksMap_();
+  var prev = map[convKey];
+  // Pastikan hanya ada 1 reaksi ✅ (yaitu yang terakhir) dalam percakapan ini
+  if (prev && prev.messageId && prev.messageId !== String(messageId).trim()) {
+    try {
+      Utilities.sleep(600);
+      sendWapisenderReaction_(
+        settings,
+        prev.target || target,
+        Boolean(prev.isGroup),
+        prev.messageId,
+        prev.senderJid || senderJid,
+        ''
+      );
+    } catch (ePrev) {}
+  }
+  map[convKey] = {
+    target: String(target || '').trim(),
+    isGroup: Boolean(isGroup),
+    messageId: String(messageId).trim(),
+    senderJid: String(senderJid || '').trim(),
+    answeredAtMs: Date.now(),
+    repliedBackAtMs: 0,
+    clearAfterMs: 0,
+  };
+  saveActiveCheckmarksMap_(map);
+}
+
+function flushExpiredCheckmarksNow_(settingsOpt) {
+  var map = loadActiveCheckmarksMap_();
+  var keys = Object.keys(map);
+  if (keys.length === 0) return { cleared: 0, pendingNextMs: 0 };
+
+  var now = Date.now();
+  var dueKeys = [];
+  var earliestPendingMs = 0;
+
+  for (var i = 0; i < keys.length; i++) {
+    var rec = map[keys[i]];
+    if (!rec || !rec.clearAfterMs) continue;
+    if (now >= rec.clearAfterMs) {
+      dueKeys.push(keys[i]);
+    } else if (!earliestPendingMs || rec.clearAfterMs < earliestPendingMs) {
+      earliestPendingMs = rec.clearAfterMs;
+    }
+  }
+
+  var cleared = 0;
+  if (dueKeys.length > 0) {
+    var settings = settingsOpt;
+    if (!settings) {
+      try {
+        var ss = getSpreadsheet_();
+        settings = getSettingsMap_(ss);
+      } catch (eSs) {
+        settings = {};
+      }
+    }
+    if (getActiveWaProvider_(settings) === 'wapisender') {
+      for (var d = 0; d < dueKeys.length; d++) {
+        var dk = dueKeys[d];
+        var item = map[dk];
+        if (!item) continue;
+        try {
+          sendWapisenderReaction_(
+            settings,
+            item.target,
+            Boolean(item.isGroup),
+            item.messageId,
+            item.senderJid,
+            ''
+          );
+        } catch (eClear) {}
+        delete map[dk];
+        cleared++;
+        if (d < dueKeys.length - 1) {
+          try {
+            Utilities.sleep(600);
+          } catch (eSleep) {}
+        }
+      }
+      saveActiveCheckmarksMap_(map);
+    }
+  }
+
+  return {
+    cleared: cleared,
+    pendingNextMs: earliestPendingMs > now ? earliestPendingMs - now : 0,
+  };
+}
+
+function handleAskerIncomingMessageForCheckmarks_(msg, isTriggeredQuestion) {
+  if (!msg || msg.fromMe) return;
+  var map = loadActiveCheckmarksMap_();
+  var keys = Object.keys(map);
+  if (keys.length === 0) return;
+
+  var now = Date.now();
+  var targetDest = msg.isGroup ? msg.groupId : msg.replyTarget || msg.senderId;
+  var convKey = buildCheckmarkConvKey_(msg.isGroup, targetDest, msg.senderId || msg.senderJid);
+  var existing = map[convKey];
+
+  // Cek apakah ada entri lain yang sudah lewat 2 menit dan perlu segera dihapus
+  var hasAnyDue = false;
+  for (var i = 0; i < keys.length; i++) {
+    var r = map[keys[i]];
+    if (r && r.clearAfterMs && now >= r.clearAfterMs) {
+      hasAnyDue = true;
+      break;
+    }
+  }
+
+  var settings = null;
+  if (hasAnyDue || (existing && isTriggeredQuestion && existing.messageId !== msg.messageId)) {
+    try {
+      var ss = getSpreadsheet_();
+      settings = getSettingsMap_(ss);
+      if (!String(settings.wapisender_device_key || '').trim() && msg.deviceId) {
+        settings.wapisender_device_key = msg.deviceId;
+      }
+    } catch (e) {
+      settings = {};
+    }
+  }
+
+  if (hasAnyDue && settings) {
+    flushExpiredCheckmarksNow_(settings);
+    map = loadActiveCheckmarksMap_();
+    existing = map[convKey];
+  }
+
+  if (!existing || !existing.messageId || existing.messageId === msg.messageId) {
+    return;
+  }
+
+  if (isTriggeredQuestion) {
+    // Penanya langsung bertanya pertanyaan baru -> hapus ✅ lama segera agar hanya 1 ✅ terakhir
+    if (settings && getActiveWaProvider_(settings) === 'wapisender') {
+      try {
+        sendWapisenderReaction_(
+          settings,
+          existing.target,
+          Boolean(existing.isGroup),
+          existing.messageId,
+          existing.senderJid,
+          ''
+        );
+      } catch (eOld) {}
+    }
+    delete map[convKey];
+    saveActiveCheckmarksMap_(map);
+  } else {
+    // Penanya menanggapi balik (chat lanjutan non-trigger) -> jadwalkan hapus ✅ dalam 2 menit
+    if (!existing.repliedBackAtMs) {
+      existing.repliedBackAtMs = now;
+      existing.clearAfterMs = now + CHECKMARK_CLEAR_DELAY_MS_;
+      map[convKey] = existing;
+      saveActiveCheckmarksMap_(map);
+      scheduleCheckmarkCleanupTrigger_(CHECKMARK_CLEAR_DELAY_MS_ + 5000);
+    }
+  }
+}
+
+/**
+ * Fungsi global untuk Time-Based Trigger otomatis Apps Script:
+ * Menghapus reaksi ✅ pada pesan yang sudah lewat 2 menit sejak penanya menanggapi balik.
+ * (Dapat juga dijalankan 1x secara manual dari editor Apps Script untuk memberi izin trigger.)
+ */
+function cleanupExpiredCheckmarkReactions() {
+  var result = flushExpiredCheckmarksNow_(null);
+  try {
+    if (typeof ScriptApp !== 'undefined') {
+      var triggers = ScriptApp.getProjectTriggers();
+      for (var i = 0; i < triggers.length; i++) {
+        if (triggers[i].getHandlerFunction() === 'cleanupExpiredCheckmarkReactions') {
+          try {
+            ScriptApp.deleteTrigger(triggers[i]);
+          } catch (delErr) {}
+        }
+      }
+      if (result.pendingNextMs > 0) {
+        scheduleCheckmarkCleanupTrigger_(result.pendingNextMs + 5000);
+      }
+    }
+  } catch (e) {}
+  return result;
 }
 
 function sendWapisenderMedia_(settings, target, isGroup, opts) {

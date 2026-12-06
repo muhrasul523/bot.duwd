@@ -1,0 +1,53 @@
+================================================================================
+MODUL 07: MONITORING KUOTA HARIAN & POOL MULTI API KEY GEMINI (ROTASI OTOMATIS)
+================================================================================
+Kategori     : Manajemen Kuota & Ketahanan AI (High Availability)
+Cocok Untuk  : Bot AI Gemini skala ramai agar tidak mudah mati karena limit 429
+
+--------------------------------------------------------------------------------
+1. PELACAKAN KUOTA HARIAN (SHEET `QuotaUsage`)
+--------------------------------------------------------------------------------
+Kolom terstruktur per tanggal WITA (`YYYY-MM-DD`) dan model Gemini:
+- `date_wita`, `model_name`
+- `requests_total`, `requests_success`, `requests_429`, `requests_error`
+- `input_tokens`, `output_tokens`, `total_tokens`
+- `wa_messages_sent`, `last_updated_wita`
+
+Metrik dashboard (wajib `tabular-nums`):
+- Total Request Hari Ini vs Batas Harian Pool (otomatis dikali jumlah API Key aktif).
+- Persentase pemakaian request & token + estimasi sisa kuota harian.
+- Total Pesan WA Terkirim Hari Ini & Total Pemakaian Sepanjang Waktu.
+- Rincian transaksi AI terakhir (pemicu, input/output token, model, slot key).
+
+--------------------------------------------------------------------------------
+2. POOL MULTI API KEY GEMINI + ROTASI & COOLDOWN OTOMATIS (SHEET `ApiKeys`)
+--------------------------------------------------------------------------------
+- Admin dapat menambahkan banyak API Key Gemini melalui tab Kuota (terenkripsi/
+  disamarkan di UI seperti `AIzaSy...9k2Q`, tidak pernah ditampilkan utuh lagi).
+- Kolom Sheet `ApiKeys`:
+  `key_id`, `label`, `api_key`, `priority`, `status` (`ACTIVE`/`INACTIVE`),
+  `health_state` (`READY`/`COOLDOWN`/`INVALID`/`DISABLED`),
+  `cooldown_until_ms`, `cooldown_until_wita`, `usage_today`, `usage_date_wita`,
+  `total_requests`, `total_429`, `last_used_wita`, `last_error`, `notes`.
+- Mekanisme Rotasi Cerdas:
+  1) Pilih key berstatus `ACTIVE` dan `READY` dengan prioritas tertinggi.
+  2) Jika panggilan Gemini terkena `HTTP 429` / `RESOURCE_EXHAUSTED`:
+     - Tandai key tersebut `COOLDOWN` (misal 60 menit atau hingga reset),
+     - Otomatis pindah ke API Key cadangan berikutnya TANPA gagal ke pengguna!
+     - Kirim notifikasi perpindahan key singkat ke Grup Admin (dengan anti-spam).
+  3) Jika API Key ditolak (`401`/`403`/`API_KEY_INVALID`):
+     - Tandai `INVALID` agar tidak dipakai ulang sampai diperbaiki admin.
+  4) Fallback Model Otomatis (`gemini_fallback_model`):
+     - Jika model utama (misal `gemini-2.5-flash`) gagal di seluruh key,
+       otomatis coba model cadangan sebelum menyerah.
+
+--------------------------------------------------------------------------------
+3. PESAN ISTIRAHAT OTOMATIS SAAT SELURUH KUOTA HABIS
+--------------------------------------------------------------------------------
+- Jika seluruh API Key di pool habis / cooldown (0 Ready):
+  * Bot mengirim balasan sopan ke penanya memakai template `quota_exhausted_message`
+    dengan variabel otomatis `{reset_wita}` (menghitung otomatis jam reset
+    kuota harian Google Gemini 00:00 Pacific Time dikonversi ke WITA).
+  * Bot mengirim peringatan singkat ke Grup Admin agar admin bisa menambah
+    API Key cadangan baru kapan saja melalui portal web.
+================================================================================

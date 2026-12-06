@@ -1,0 +1,60 @@
+================================================================================
+MODUL 04: BALAS OTOMATIS WA, KATA KUNCI PEMICU, ANTREAN FIFO & HAK AKSES PERAN
+================================================================================
+Kategori     : Otomasi Percakapan & Keamanan Akses
+Cocok Untuk  : Bot grup WA ramai, layanan publik terkontrol, portal internal tim
+
+--------------------------------------------------------------------------------
+1. KATA KUNCI PEMICU & FILTER CEPAT TANPA MEMBUKA SHEET
+--------------------------------------------------------------------------------
+- Konfigurasi routing cepat (`trigger_keyword`, `admin_group_id`,
+  `quota_check_keywords`, `bot_active`) di-cache 5 menit di CacheService.
+- Ketika pesan masuk di grup ramai yang TIDAK memuat kata pemicu (contoh:
+  `duwd-tanya`) dan bukan perintah `cek kuota` di Grup Admin:
+  * Bot langsung mengabaikan pesan dalam hitungan milidetik TANPA membuka
+    Google Sheets, sehingga grup aktif ratusan anggota tidak membuat GAS lambat.
+- Ekstraksi pertanyaan fleksibel:
+  * Mendukung awalan seperti `duwd-tanya jadwal rapat`, `duwd-tanya: jadwal`,
+    `duwd-tanya\nApakah kamu aktif?`, tidak peka huruf besar/kecil.
+
+--------------------------------------------------------------------------------
+2. ANTI-DUPLIKAT ATOMIK & ANTREAN GLOBAL FIFO
+--------------------------------------------------------------------------------
+- Anti-Duplikat (`claimWebhookMessageOnce_`):
+  * Sebelum masuk antrean utama, klaim `message_id` (dan hash pengirim+teks)
+    di CacheService (TTL 180 detik) untuk mencegah webhook retry dari gateway
+    menghasilkan balasan ganda.
+- Antrean Global FIFO (`withScriptLock_(28000, ...)`):
+  * Walau beberapa orang bertanya bersamaan dari grup berbeda, seluruh proses
+    AI + kirim balasan + catat kuota + catat log dieksekusi satu per satu secara
+    tertib agar data Google Sheets tidak saling menimpa.
+
+--------------------------------------------------------------------------------
+3. PEMBATASAN AKSES BERBASIS PERAN (RBAC WHATSAPP)
+--------------------------------------------------------------------------------
+Tiga tingkatan peran pengirim yang dievaluasi otomatis berdasarkan nomor WA:
+1) SUPER ADMIN (`super_admin_numbers`):
+   - Akses penuh, bebas rate limit ketat, prioritas antrean tinggi, jatah
+     konteks dokumen terbesar, boleh memakai perintah khusus.
+2) ADMIN / PENGURUS (`admin_numbers` + sinkronisasi otomatis dari Google Sheets
+   Direktori Pengurus `admin_directory_sheet_url`):
+   - Batas kata pertanyaan (`admin_max_words`), batas frekuensi
+     (`admin_max_requests` per `admin_window_minutes`), cooldown (`admin_cooldown_seconds`),
+     dan jumlah potongan konteks (`admin_max_chunks`) dapat diatur khusus.
+3) PUBLIK / UMUM:
+   - Bisa diizinkan dengan kuota terpisah (`public_max_words`, `public_max_requests`,
+     `public_window_minutes`, `public_cooldown_seconds`, `public_max_chunks`),
+     ATAU dibatasi penuh jika `access_restriction_enabled = true` (hanya nomor
+     terdaftar yang dilayani).
+
+--------------------------------------------------------------------------------
+4. RATE LIMITER PER PENGGUNA (SHEET `RateLimits`)
+--------------------------------------------------------------------------------
+- Melacak `actor_key`, `window_start_ms`, `request_count`, `last_request_ms`,
+  dan `blocked_count`.
+- Jika pengguna mengirim spam melebihi batas atau terlalu cepat dalam masa
+  cooldown, bot menolak sopan menggunakan template `rate_limit_message`
+  tanpa menghabiskan kuota API Gemini.
+- Fitur `bot_active` (saklar ON/OFF global) di Pengaturan memungkinkan admin
+  menjeda layanan balas otomatis kapan saja tanpa mematikan webhook.
+================================================================================

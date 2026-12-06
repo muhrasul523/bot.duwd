@@ -1,0 +1,42 @@
+================================================================================
+MODUL 08: GRUP ADMIN BOT TERPUSAT, NOTIFIKASI KUOTA & PERINTAH "CEK KUOTA"
+================================================================================
+Kategori     : Monitoring Admin via WhatsApp
+Cocok Untuk  : Pemantauan kesehatan bot langsung dari grup WhatsApp pengelola
+
+--------------------------------------------------------------------------------
+1. ATURAN PENEMPATAN PENGATURAN (1 TEMPAT SAJA)
+--------------------------------------------------------------------------------
+- Konfigurasi Grup Admin Bot (`admin_group_id` dan `admin_group_name`) HANYA
+  ditempatkan di 1 lokasi terpusat yaitu tab **Pengaturan**.
+- Jangan menduplikasi tombol "Jadikan Grup Admin Bot" di tab Grup WA, tab Kuota,
+  atau tab lainnya agar tidak membingungkan pengguna dan mencegah perubahan
+  tak sengaja. (Tombol "Salin ID Grup" tetap boleh ada untuk kemudahan menyalin.)
+
+--------------------------------------------------------------------------------
+2. PERINTAH "CEK KUOTA" LANGSUNG DARI GRUP ADMIN WA
+--------------------------------------------------------------------------------
+- Di `handleMiposWebhook_`, cek cepat apakah pesan berasal dari `admin_group_id`
+  dan memuat salah satu kata kunci di `quota_check_keywords`
+  (default: `cek kuota, status kuota, sisa kuota`).
+- Format Pesan Balasan Cek Kuota (Ringkas, Bersih, Mudah Dibaca di HP):
+  * Hindari dinding teks panjang dan hindari link yang memicu preview besar.
+  * Tampilkan poin utama saja:
+    - Waktu laporan (WITA) & Status Pool Key (`X Ready / Y Aktif`)
+    - Key Aktif & Model Aktif
+    - Pemakaian Request Hari Ini (`terpakai / batas` + `%` + sisa)
+    - Pemakaian Token Hari Ini & Total Pesan WA Terkirim
+    - Estimasi jam reset kuota harian (WITA)
+
+--------------------------------------------------------------------------------
+3. NOTIFIKASI OTOMATIS KE GRUP ADMIN
+--------------------------------------------------------------------------------
+- Mode notifikasi dapat diatur (`quota_notify_enabled` & `quota_notify_mode`):
+  * `always`  : Kirim ringkasan setelah setiap transaksi AI (dengan pacing jeda
+                minimal 3 detik setelah balasan utama agar tidak kena 429).
+  * `low_only`: Hanya kirim peringatan ketika sisa kuota melewati ambang batas
+                `quota_low_threshold_pct` (misal 80%) atau saat terjadi rotasi
+                key / kuota habis total (0 Ready).
+- Tombol "Kirim Laporan Kuota ke Grup Admin Sekarang" di tab Kuota memungkinkan
+  admin menguji koneksi pengiriman ke Grup Admin secara langsung.
+================================================================================

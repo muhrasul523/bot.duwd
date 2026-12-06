@@ -1,0 +1,48 @@
+================================================================================
+MODUL 09: TAB UJI BOT (SIMULASI CHAT), RIWAYAT LOG & DIAGNOSTIK WEBHOOK
+================================================================================
+Kategori     : Pengujian, Audit & Troubleshooting
+Cocok Untuk  : Verifikasi akurasi jawaban AI & pelacakan webhook masuk real-time
+
+--------------------------------------------------------------------------------
+1. TAB UJI BOT (SIMULASI TANYA JAWAB DI WEB TANPA KIRIM WA)
+--------------------------------------------------------------------------------
+- Memanggil action backend `testQuery` memakai pipeline RAG + Gemini + Sitasi
+  yang SAMA PERSIS dengan webhook WhatsApp, namun tidak mengirim pesan ke WA.
+- Antarmuka chat interaktif:
+  * Input pertanyaan + daftar contoh pertanyaan cepat (quick prompts).
+  * Gelembung balasan bot menampilkan:
+    - Teks jawaban lengkap.
+    - Daftar sumber sitasi dokumen yang dirujuk.
+    - Metrik jumlah potongan dokumen cocok (`matchedChunks`) dan waktu respon
+      dalam milidetik (`responseMs`, format `tabular-nums`).
+    - Stempel waktu WITA.
+  * Setiap uji coba juga tercatat di Sheet `ChatLogs` dengan `chat_type = web_test`
+    dan `status = TEST_OK` agar bisa diaudit ulang.
+
+--------------------------------------------------------------------------------
+2. TAB RIWAYAT LOG PERCAKAPAN (SHEET `ChatLogs`)
+--------------------------------------------------------------------------------
+- Kolom Sheet `ChatLogs`:
+  `log_id`, `timestamp_wita`, `chat_type` (`group`/`private`/`web_test`),
+  `sender_id`, `sender_name`, `group_id`, `group_name`, `question`, `answer`,
+  `citations`, `status` (`SENT`/`RATE_LIMITED`/`NOT_FOUND`/`ERROR`/`TEST_OK`/
+  `QUOTA_EXHAUSTED`), `response_ms`, `error_detail`.
+- Fitur UI:
+  * Pencarian kata kunci pada pertanyaan, jawaban, nama pengirim, atau grup.
+  * Filter status & jenis chat (Grup / Japri / Uji Web).
+  * Tampilan detail pesan lengkap beserta pesan error jika terjadi kendala.
+  * Tombol ekspor log & hapus log lama (opsional dengan konfirmasi).
+
+--------------------------------------------------------------------------------
+3. DIAGNOSTIK WEBHOOK MASUK TERPISAH (ANTI TERTIMPA EVENT STATUS)
+--------------------------------------------------------------------------------
+- Simpan 3 jejak diagnostik terpisah agar admin tidak pernah bingung saat debug:
+  1) `lastWebhook`       : Pesan pertanyaan yang benar-benar diproses/dibalas.
+  2) `lastWebhookTrace`  : Pesan masuk terakhir yang diabaikan (misal tanpa kata
+                           kunci, `fromMe=true`, atau duplikat) beserta alasannya.
+  3) `lastStatusWebhook` : Event sistem (`ack`, `receipt`, `device_status`, dll.)
+                           disimpan terpisah agar TIDAK menimpa jejak pesan masuk!
+- Setiap diagnostik mencatat `timestamp_wita`, `status`, `reason`, `chat_type`,
+  `sender_id`, `group_id`, `text_preview`, `payload_keys`, `send_ok`, `send_error`.
+================================================================================

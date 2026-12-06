@@ -1,0 +1,90 @@
+================================================================================
+MODUL 02: DUAL GATEWAY WHATSAPP (WAPISENDER DEFAULT + RECHAT/MIPOS)
+================================================================================
+Kategori     : Integrasi Gateway WhatsApp & Webhook
+Cocok Untuk  : Aplikasi bot WA, notifikasi otomatis, grup manager, cek nomor WA
+Referensi API: https://wapisender.id/api-docs
+
+--------------------------------------------------------------------------------
+1. ARSITEKTUR DUAL PROVIDER (TIDAK SALING MENGHAPUS)
+--------------------------------------------------------------------------------
+- Pengaturan `wa_provider` di Sheet `Settings` dengan 2 pilihan:
+  1) `wapisender` (Default) — Menggunakan API Key (`WAPISENDER_API_KEY`),
+     Device Key (`WAPI-XXXXXX`), dan Base URL (`https://wapisender.id/api`).
+  2) `rechat` (ReChat / MiPOS) — Tetap dipertahankan utuh dengan Endpoint Kirim,
+     Device ID, dan `MIPOS_API_KEY`.
+- Fungsi wrapper tunggal di backend (`sendMiposMessage_` / `sendWaMessage_`)
+  membaca `getActiveWaProvider_(settings)` sehingga seluruh fitur lain
+  (bot AI, notifikasi kuota, pesan istirahat) otomatis mengikuti provider aktif.
+
+--------------------------------------------------------------------------------
+2. NORMALISASI PAYLOAD WEBHOOK MASUK (UNIFIED PARSER)
+--------------------------------------------------------------------------------
+- Satu endpoint Webhook (`doPost`) mampu menerima format payload Wapisender
+  MAUPUN ReChat/MiPOS sekaligus:
+  * Wapisender mengirim: `event`, `device_key`, `data.message_id`, `data.chat_jid`,
+    `data.sender_jid`, `data.sender_name`, `data.is_group`, `data.is_from_me`,
+    `data.message` / `data.text` / `data.body`.
+  * Abaikan otomatis event non-pesan-masuk (`ack`, `receipt`, `presence`,
+    `connection`, `typing`, `messages.status`, `device_status`, `reaction`,
+    `group_participant_join`, `group_participant_leave`).
+  * Abaikan otomatis pesan dari bot sendiri (`fromMe === true`) dan pesan
+    sistem otomatis agar tidak terjadi loop tak berujung.
+  * Auto-fallback `wapisender_device_key` dari `payload.device_key` bila belum diisi.
+
+--------------------------------------------------------------------------------
+3. PENGIRIMAN PESAN CERDAS WAPISENDER (POST /api/message/send)
+--------------------------------------------------------------------------------
+- Payload standar:
+  {
+    "api_key": "...",
+    "device_key": "WAPI-XXXXXX",
+    "to": "6281234567890",               // atau "group": "120363...@g.us"
+    "message": "Isi balasan bot",
+    "is_priority": true,                 // prioritas antrean untuk peran terpilih
+    "simulate_typing": true,             // simulasi mengetik natural
+    "quoted_id": "MSG_ID_PENANYA",       // tag/balas pesan asli penanya
+    "quoted_participant": "628...@s.whatsapp.net" // WAJIB agar yg ditag PENANYA, bukan bot!
+  }
+- Fallback otomatis: jika kirim gagal (bukan karena HTTP 429) saat memakai
+  parameter opsional (`quoted_id`, `simulate_typing`), otomatis coba ulang
+  dengan payload minimal agar pesan balasan tetap sampai.
+- Penjaga Anti-Duplikat Keluar (30 detik di CacheService):
+  Mencegah pesan identik terkirim dua kali ke tujuan yang sama.
+
+--------------------------------------------------------------------------------
+4. ANTI-RATE LIMIT (HTTP 429) & TRANSIENT RETRY
+--------------------------------------------------------------------------------
+- Di helper `wapisenderApiRequest_`:
+  * Jika terkena HTTP 429 (`Too Many Attempts`), baca header `Retry-After` atau
+    lakukan exponential backoff (`3 detik -> 6 detik`) lalu retry otomatis.
+  * Jika terkena error sementara (`500`, `502`, `503`, `504`, atau
+    `Device must be connected`), jeda 3.5 detik lalu retry 1x sebelum lapor gagal.
+  * Jaga jeda minimal 2.2 detik antara pengiriman reaksi emoji dan pengiriman
+    balasan utama agar tidak memicu limit burst per detik Wapisender.
+
+--------------------------------------------------------------------------------
+5. SIKLUS REAKSI EMOJI PINTAR (⏳ -> ✅ -> HAPUS OTOMATIS 2 MENIT)
+--------------------------------------------------------------------------------
+- Endpoint: `POST /api/message/reaction`
+  Payload : `{ message_id, group/to, sender_jid, emoji }`
+  (Untuk menghapus reaksi, kirim `emoji: ""`).
+- Alur Lengkap:
+  1) Pesan pertanyaan AI masuk -> kirim reaksi proses (`⏳`) pada pesan penanya
+     (dilewati untuk sapaan instan 0-token agar hemat kuota request).
+  2) Jika pemrosesan AI gagal atau pengiriman balasan gagal -> otomatis hapus `⏳`
+     (`emoji: ""`) agar reaksi loading tidak pernah menggantung.
+  3) Setelah balasan berhasil terkirim -> jeda 1.2 detik lalu ubah reaksi pada
+     pesan penanya menjadi centang hijau (`✅`).
+  4) Catat reaksi `✅` aktif di `PropertiesService` (`DUWD_ACTIVE_CHECKMARKS_V1`)
+     berdasarkan kunci percakapan `chatScope|senderPhone`.
+  5) Aturan Maksimal 1 Centang Terakhir:
+     Jika penanya yang sama mengajukan pertanyaan baru, reaksi `✅` pada
+     pertanyaan sebelumnya LANGSUNG dihapus (`emoji: ""`) sehingga hanya ada
+     1 reaksi `✅` (yaitu yang terakhir) di percakapan tersebut.
+  6) Aturan Hapus Otomatis 2 Menit Setelah Penanya Menanggapi Balik:
+     Jika penanya mengirim pesan balasan biasa (tanpa kata kunci, misal
+     "Terima kasih" / "Baik"), jadwalkan `clearAfterMs = now + 120000` (2 menit)
+     dan pasang one-shot trigger Apps Script (`cleanupExpiredCheckmarkReactions`)
+     yang otomatis menghapus reaksi `✅` tepat setelah 2 menit.
+================================================================================

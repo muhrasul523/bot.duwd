@@ -1,0 +1,60 @@
+================================================================================
+MODUL 06: CEK KEAKTIFAN NOMOR WHATSAPP MASSAL (VALIDATOR + EXCEL + SCRAP GRUP)
+================================================================================
+Kategori     : Utilitas Validasi Nomor WhatsApp
+Cocok Untuk  : Pembersihan database kontak, verifikasi sebelum broadcast/buat grup
+
+--------------------------------------------------------------------------------
+1. PRINSIP KERJA & PENYIMPANAN (RINGAN & TIDAK MEMBEBANI SPREADSHEET)
+--------------------------------------------------------------------------------
+- Hasil pengecekan nomor aktif/tidak aktif HANYA diproses & ditampilkan di
+  browser (state memori lokal) — TIDAK disimpan ke Google Sheets agar database
+  tetap cepat dan bersih.
+- Mendukung ekspor hasil ke file Excel (`.xlsx`) siap pakai (termasuk filter
+  khusus nomor Aktif saja, Tidak Aktif saja, atau Semua).
+
+--------------------------------------------------------------------------------
+2. ENDPOINT WAPISENDER & FIX PENTING HTTP 500
+--------------------------------------------------------------------------------
+- Endpoint: `POST /api/device/validate`
+- PELAJARAN PENTING (ANTI HTTP 500):
+  * SELALU kirim payload dalam bentuk array `phones: ["62811...", ...]`
+    BAHKAN ketika hanya mengecek 1 nomor saja!
+  * Mengirim field tunggal `phone: "628..."` sering memicu `HTTP 500: Service
+    returned error` pada Wapisender. Format array `phones: [singleNumber]`
+    terbukti jauh lebih stabil.
+- Ukuran Batch & Progres:
+  * Proses secara bertahap per batch (pilihan: 10 / 25 / 50 nomor per request)
+    dengan progres bar persentase & tombol Hentikan kapan saja.
+  * Normalisasi otomatis seluruh input nomor Indonesia (`08...`, `+62 8...`,
+    `628...`) ke format bersih `628...` serta deduplikasi otomatis sebelum cek.
+
+--------------------------------------------------------------------------------
+3. EMPAT SUMBER INPUT NOMOR FLEKSIBEL
+--------------------------------------------------------------------------------
+Pengguna dapat menggabungkan beberapa sumber sekaligus dalam 1 antrean:
+1) Input Manual / Paste Teks Bebas:
+   - Mendukung format 1 baris per nomor (`081234567890`) maupun pasangan
+     `Nama, Nomor` (`Ustadz Ahmad, 081234567890`).
+   - Ekstraktor regex otomatis menarik pola nomor HP dari salinan teks bebas.
+2) Impor Excel (.xlsx) / CSV + Template Siap Unduh:
+   - Sediakan tombol **"Unduh Template Excel (.xlsx)"** minimal berisi kolom
+     `Nama` dan `Nomor WA` (opsional `Catatan`).
+   - Deteksi otomatis nama kolom header saat upload (tidak kaku huruf besar/kecil).
+3) Scrap dari Grup WhatsApp:
+   - Pilih salah satu grup yang terhubung di Wapisender lalu tarik seluruh nomor
+     pesertanya langsung ke antrean validasi.
+4) Impor dari Direktori Pengurus / Admin:
+   - Tarik nomor dari daftar admin/pengurus yang terhubung di Pengaturan.
+
+--------------------------------------------------------------------------------
+4. FILTER, EKSPOR & INTEGRASI LANJUTAN
+--------------------------------------------------------------------------------
+- Statistik ringkas (`tabular-nums`): Total Dicek, Aktif di WA, Tidak Aktif.
+- Filter cepat: `Semua` | `Aktif` | `Tidak Aktif` + kolom pencarian nama/nomor.
+- Aksi lanjutan:
+  * Download Excel hasil sesuai filter aktif.
+  * Salin semua nomor aktif ke clipboard.
+  * Tombol **"Kirim Nomor Aktif ke Buat Grup"** untuk langsung membuat grup WA
+    dari daftar nomor yang sudah terbukti aktif!
+================================================================================
