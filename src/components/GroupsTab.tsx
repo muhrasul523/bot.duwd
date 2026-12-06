@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import {
   createWapisenderGroup,
+  fetchWapisenderDeviceInfo,
   fetchWapisenderGroupDetail,
   fetchWapisenderGroupJoinRequests,
   fetchWapisenderGroups,
@@ -52,6 +53,8 @@ import {
 
 interface GroupsTabProps {
   connection: ConnectionConfig;
+  savedAdminGroupId?: string;
+  savedAdminGroupName?: string;
   prefillCreateCandidates?: PhoneCandidate[] | null;
   onClearPrefillCreateCandidates?: () => void;
   onSendParticipantsToValidator: (candidates: PhoneCandidate[]) => void;
@@ -75,6 +78,8 @@ function randomBetween(minSec: number, maxSec: number): number {
 
 export function GroupsTab({
   connection,
+  savedAdminGroupId,
+  savedAdminGroupName,
   prefillCreateCandidates,
   onClearPrefillCreateCandidates,
   onSendParticipantsToValidator,
@@ -87,6 +92,10 @@ export function GroupsTab({
   // --- List & Detail State ---
   const [groups, setGroups] = useState<WapisenderGroupItem[]>([]);
   const [loadingGroups, setLoadingGroups] = useState(false);
+  const [groupsError, setGroupsError] = useState('');
+  const [checkingDevice, setCheckingDevice] = useState(false);
+  const [deviceStatusLabel, setDeviceStatusLabel] = useState('');
+  const [manualGroupJid, setManualGroupJid] = useState('');
   const [groupSearch, setGroupSearch] = useState('');
   const [selectedJid, setSelectedJid] = useState('');
   const [groupDetail, setGroupDetail] = useState<WapisenderGroupDetail | null>(null);
@@ -154,25 +163,60 @@ export function GroupsTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connection.connected]);
 
-  async function handleFetchGroups() {
+  async function handleFetchGroups(silent = false) {
     if (!connection.connected) {
-      onNotify('info', 'Hubungkan portal di tab Pengaturan terlebih dahulu');
-      return;
+      if (!silent) onNotify('info', 'Hubungkan portal di tab Pengaturan terlebih dahulu');
+      return [] as WapisenderGroupItem[];
     }
     setLoadingGroups(true);
+    setGroupsError('');
     try {
       const res = await fetchWapisenderGroups(connection.webAppUrl, connection.adminToken);
       setGroups(res.groups);
-      onNotify('success', `${res.total} grup WhatsApp ditemukan`);
+      if (!silent) onNotify('success', `${res.total} grup WhatsApp ditemukan`);
+      return res.groups;
     } catch (err) {
-      onNotify(
-        'error',
-        'Gagal memuat daftar grup Wapisender',
-        err instanceof Error ? err.message : ''
-      );
+      const msg = err instanceof Error ? err.message : '';
+      setGroupsError(msg || 'Gagal memuat daftar grup Wapisender.');
+      if (!silent) {
+        onNotify('error', 'Gagal memuat daftar grup Wapisender', msg);
+      }
+      return [] as WapisenderGroupItem[];
     } finally {
       setLoadingGroups(false);
     }
+  }
+
+  async function handleCheckDeviceStatus() {
+    if (!connection.connected) return;
+    setCheckingDevice(true);
+    try {
+      const info = await fetchWapisenderDeviceInfo(connection.webAppUrl, connection.adminToken);
+      const summary = `${info.name || info.deviceKey} (${info.phone || '-'}) · Status: ${info.status}`;
+      setDeviceStatusLabel(summary);
+      onNotify(
+        /connect|ready|open|online/i.test(info.status) ? 'success' : 'info',
+        'Status Perangkat Wapisender',
+        summary
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      setDeviceStatusLabel(`Gagal cek device: ${msg}`);
+      onNotify('error', 'Gagal memeriksa perangkat Wapisender', msg);
+    } finally {
+      setCheckingDevice(false);
+    }
+  }
+
+  function handleOpenManualGroupJid(jidOverride?: string) {
+    const raw = String(jidOverride !== undefined ? jidOverride : manualGroupJid).trim();
+    if (!raw) {
+      onNotify('info', 'Masukkan ID Grup WhatsApp (format 120363...@g.us)');
+      return;
+    }
+    const normalizedJid = raw.includes('@') ? raw : `${raw}@g.us`;
+    setManualGroupJid(normalizedJid);
+    void handleSelectGroup(normalizedJid);
   }
 
   async function handleSelectGroup(jid: string) {
@@ -534,11 +578,29 @@ export function GroupsTab({
         cleanName,
         initialBatch
       );
-      const newJid = created.jid;
+      let newJid = created.jid;
       setCreatedGroupJid(newJid);
       pushLog(
         `Grup "${cleanName}" berhasil diproses${newJid ? ` (ID: ${newJid})` : ''}. ${created.message}`
       );
+
+      // Jika Wapisender mengantrekan pembuatan grup tanpa langsung memberi JID,
+      // tunggu 6 detik lalu coba cari JID grup baru tersebut secara otomatis agar batch lanjutan bisa berjalan.
+      if (remaining.length > 0 && !newJid && !stopCreateRef.current) {
+        pushLog('Menunggu 6 detik agar antrean pembuatan grup selesai lalu mencari Group JID otomatis...');
+        await sleepMs(6000);
+        if (!stopCreateRef.current) {
+          const latestGroups = await handleFetchGroups(true);
+          const matched = latestGroups.find(
+            (g) => g.name.trim().toLowerCase() === cleanName.toLowerCase()
+          );
+          if (matched && matched.jid) {
+            newJid = matched.jid;
+            setCreatedGroupJid(newJid);
+            pushLog(`Group JID ditemukan otomatis: ${newJid}. Melanjutkan penambahan sisa peserta...`);
+          }
+        }
+      }
 
       // Langkah 3: Tambahkan sisa peserta secara bertahap dengan jeda aman anti-ban
       if (remaining.length > 0 && newJid) {
@@ -612,7 +674,7 @@ export function GroupsTab({
       }
 
       onNotify('success', `Pembuatan grup "${cleanName}" selesai diproses`);
-      void handleFetchGroups();
+      void handleFetchGroups(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       pushLog(`ERROR: ${msg}`);
@@ -722,7 +784,7 @@ export function GroupsTab({
               <button
                 type="button"
                 disabled={!connection.connected || loadingGroups}
-                onClick={handleFetchGroups}
+                onClick={() => handleFetchGroups(false)}
                 className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
               >
                 {loadingGroups ? (
@@ -732,6 +794,76 @@ export function GroupsTab({
                 )}
                 {loadingGroups ? 'Memuat...' : 'Muat Grup'}
               </button>
+            </div>
+
+            {groupsError && (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/90 p-3.5 space-y-2.5 text-xs text-amber-900">
+                <p className="font-semibold">Daftar grup belum bisa diambil otomatis</p>
+                <p className="text-[11px] leading-relaxed text-amber-800">{groupsError}</p>
+                {deviceStatusLabel && (
+                  <p className="text-[11px] font-mono bg-white/80 rounded-lg px-2.5 py-1.5 text-slate-700 border border-amber-200/80">
+                    {deviceStatusLabel}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    disabled={checkingDevice}
+                    onClick={handleCheckDeviceStatus}
+                    className="inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-lg bg-amber-900 text-white text-[11px] font-semibold hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    {checkingDevice ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3 h-3" />
+                    )}
+                    Cek Status Device
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleFetchGroups(false)}
+                    className="inline-flex items-center gap-1 min-h-[32px] px-3 py-1 rounded-lg border border-amber-300 bg-white text-amber-900 text-[11px] font-semibold hover:bg-amber-100/60 cursor-pointer"
+                  >
+                    Coba Muat Ulang
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Direct Group ID Lookup Fallback */}
+            <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-3 space-y-2">
+              <p className="text-[11px] font-semibold text-slate-700">
+                Buka Grup Langsung via ID (@g.us)
+              </p>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={manualGroupJid}
+                  onChange={(e) => setManualGroupJid(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleOpenManualGroupJid();
+                  }}
+                  placeholder="120363412892674930@g.us"
+                  className="flex-1 min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-mono text-[11px] text-slate-900 placeholder:text-slate-400"
+                />
+                <button
+                  type="button"
+                  disabled={!connection.connected || loadingDetail}
+                  onClick={() => handleOpenManualGroupJid()}
+                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-900 text-white text-[11px] font-semibold hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                >
+                  Buka
+                </button>
+              </div>
+              {savedAdminGroupId && (
+                <button
+                  type="button"
+                  onClick={() => handleOpenManualGroupJid(savedAdminGroupId)}
+                  className="text-[11px] text-[#0071E3] hover:underline font-medium cursor-pointer"
+                >
+                  Pakai Grup Admin tersimpan ({savedAdminGroupName || savedAdminGroupId})
+                </button>
+              )}
             </div>
 
             <div className="relative">
@@ -756,7 +888,7 @@ export function GroupsTab({
                 {connection.connected && (
                   <button
                     type="button"
-                    onClick={handleFetchGroups}
+                    onClick={() => handleFetchGroups(false)}
                     className="text-[#0071E3] font-semibold hover:underline cursor-pointer"
                   >
                     Klik Muat Grup dari Wapisender

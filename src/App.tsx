@@ -345,6 +345,8 @@ export default function App() {
         {activeTab === 'groups' && (
           <GroupsTab
             connection={connection}
+            savedAdminGroupId={dashboard?.settings.admin_group_id}
+            savedAdminGroupName={dashboard?.settings.admin_group_name}
             prefillCreateCandidates={prefillCreateGroupCandidates}
             onClearPrefillCreateCandidates={handleClearPrefillCreateGroup}
             onSendParticipantsToValidator={handleSendParticipantsToValidator}

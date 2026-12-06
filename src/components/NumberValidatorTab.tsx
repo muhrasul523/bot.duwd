@@ -18,6 +18,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  fetchWapisenderDeviceInfo,
   fetchWapisenderGroupDetail,
   fetchWapisenderGroups,
   validateWapisenderNumbersBatch,
@@ -72,7 +73,11 @@ export function NumberValidatorTab({
 
   const [groups, setGroups] = useState<WapisenderGroupItem[]>([]);
   const [loadingGroups, setLoadingGroups] = useState(false);
+  const [groupsError, setGroupsError] = useState('');
+  const [checkingDevice, setCheckingDevice] = useState(false);
+  const [deviceStatusLabel, setDeviceStatusLabel] = useState('');
   const [selectedGroupJid, setSelectedGroupJid] = useState('');
+  const [manualGroupJid, setManualGroupJid] = useState('');
   const [scrapingGroup, setScrapingGroup] = useState(false);
 
   const [importingExcel, setImportingExcel] = useState(false);
@@ -161,6 +166,7 @@ export function NumberValidatorTab({
       return;
     }
     setLoadingGroups(true);
+    setGroupsError('');
     try {
       const res = await fetchWapisenderGroups(connection.webAppUrl, connection.adminToken);
       setGroups(res.groups);
@@ -169,27 +175,48 @@ export function NumberValidatorTab({
       }
       onNotify('success', `${res.total} grup WA berhasil dimuat`);
     } catch (err) {
-      onNotify(
-        'error',
-        'Gagal memuat daftar grup Wapisender',
-        err instanceof Error ? err.message : ''
-      );
+      const msg = err instanceof Error ? err.message : '';
+      setGroupsError(msg || 'Gagal memuat daftar grup Wapisender.');
+      onNotify('error', 'Gagal memuat daftar grup Wapisender', msg);
     } finally {
       setLoadingGroups(false);
     }
   }
 
-  async function handleScrapSelectedGroup() {
-    if (!connection.connected || !selectedGroupJid) {
-      onNotify('info', 'Pilih grup WhatsApp terlebih dahulu');
+  async function handleCheckDeviceStatus() {
+    if (!connection.connected) return;
+    setCheckingDevice(true);
+    try {
+      const info = await fetchWapisenderDeviceInfo(connection.webAppUrl, connection.adminToken);
+      const summary = `${info.name || info.deviceKey} (${info.phone || '-'}) · Status: ${info.status}`;
+      setDeviceStatusLabel(summary);
+      onNotify(
+        /connect|ready|open|online/i.test(info.status) ? 'success' : 'info',
+        'Status Perangkat Wapisender',
+        summary
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      setDeviceStatusLabel(`Gagal cek device: ${msg}`);
+      onNotify('error', 'Gagal memeriksa perangkat Wapisender', msg);
+    } finally {
+      setCheckingDevice(false);
+    }
+  }
+
+  async function handleScrapGroupByJid(jidOverride?: string) {
+    const rawJid = String(jidOverride !== undefined ? jidOverride : selectedGroupJid).trim();
+    if (!connection.connected || !rawJid) {
+      onNotify('info', 'Pilih grup WhatsApp atau masukkan ID Grup (@g.us) terlebih dahulu');
       return;
     }
+    const targetJid = rawJid.includes('@') ? rawJid : `${rawJid}@g.us`;
     setScrapingGroup(true);
     try {
       const detail = await fetchWapisenderGroupDetail(
         connection.webAppUrl,
         connection.adminToken,
-        selectedGroupJid
+        targetJid
       );
       const mapped: PhoneCandidate[] = detail.participants
         .filter((p) => p.phone)
@@ -216,6 +243,10 @@ export function NumberValidatorTab({
     } finally {
       setScrapingGroup(false);
     }
+  }
+
+  async function handleScrapSelectedGroup() {
+    await handleScrapGroupByJid(selectedGroupJid);
   }
 
   function handleLoadFromSettingsDirectory() {
@@ -550,6 +581,31 @@ export function NumberValidatorTab({
               </button>
             </div>
 
+            {groupsError && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 space-y-2 text-xs text-amber-900">
+                <p className="font-semibold">Daftar grup otomatis belum tersedia</p>
+                <p className="text-[11px] leading-relaxed text-amber-800">{groupsError}</p>
+                {deviceStatusLabel && (
+                  <p className="text-[11px] font-mono bg-white/80 rounded-lg px-2.5 py-1.5 text-slate-700 border border-amber-200/80">
+                    {deviceStatusLabel}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  disabled={checkingDevice}
+                  onClick={handleCheckDeviceStatus}
+                  className="inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-lg bg-amber-900 text-white text-[11px] font-semibold hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
+                >
+                  {checkingDevice ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3 h-3" />
+                  )}
+                  Cek Status Device Wapisender
+                </button>
+              </div>
+            )}
+
             {groups.length > 0 && (
               <div className="flex flex-col sm:flex-row gap-2.5">
                 <select
@@ -578,6 +634,49 @@ export function NumberValidatorTab({
                 </button>
               </div>
             )}
+
+            {/* Direct Group ID Scrap Fallback */}
+            <div className="pt-3 border-t border-slate-200/75 space-y-2">
+              <p className="text-xs font-medium text-slate-700">
+                Atau tarik peserta langsung via ID Grup (<span className="font-mono">@g.us</span>):
+              </p>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={manualGroupJid}
+                  onChange={(e) => setManualGroupJid(e.target.value)}
+                  placeholder="Contoh: 120363412892674930@g.us"
+                  className="flex-1 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white font-mono text-xs text-slate-900 placeholder:text-slate-400"
+                />
+                <button
+                  type="button"
+                  disabled={!connection.connected || !manualGroupJid.trim() || scrapingGroup}
+                  onClick={() => handleScrapGroupByJid(manualGroupJid)}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                >
+                  {scrapingGroup ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Users className="w-3.5 h-3.5" />
+                  )}
+                  Tarik via ID Grup
+                </button>
+              </div>
+              {dashboard?.settings.admin_group_id && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const gid = String(dashboard.settings.admin_group_id || '').trim();
+                    if (!gid) return;
+                    setManualGroupJid(gid);
+                    void handleScrapGroupByJid(gid);
+                  }}
+                  className="text-xs text-[#0071E3] font-medium hover:underline cursor-pointer"
+                >
+                  Tarik peserta Grup Admin tersimpan ({dashboard.settings.admin_group_name || dashboard.settings.admin_group_id})
+                </button>
+              )}
+            </div>
           </div>
         )}
 

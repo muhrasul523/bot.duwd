@@ -1425,6 +1425,12 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       if (lastTxUsage) {
         saveLastUsageTx_(lastTxUsage);
       }
+      // Beri jeda singkat untuk Wapisender agar notifikasi grup admin tidak bertabrakan dengan balasan utama (anti HTTP 429)
+      if (sendResult.ok && getActiveWaProvider_(settings) === 'wapisender') {
+        try {
+          Utilities.sleep(2500);
+        } catch (sleepErr) {}
+      }
       maybeNotifyAdminGroupQuota_(ss, settings, contextOrigin, lastTxUsage);
     } catch (notifyErr) {}
 
@@ -2269,7 +2275,7 @@ function getWapisenderCredentials_(settings) {
   };
 }
 
-function wapisenderApiRequest_(settings, method, path, bodyObj, queryObj) {
+function wapisenderApiRequest_(settings, method, path, bodyObj, queryObj, reqOpts) {
   var cred = getWapisenderCredentials_(settings);
   if (!cred.apiKey) {
     return {
@@ -2322,51 +2328,82 @@ function wapisenderApiRequest_(settings, method, path, bodyObj, queryObj) {
     fetchOpts.payload = JSON.stringify(payload);
   }
 
-  try {
-    var resp = UrlFetchApp.fetch(url, fetchOpts);
-    var code = resp.getResponseCode();
-    var rawText = resp.getContentText() || '';
-    var parsed = null;
-    try {
-      parsed = JSON.parse(rawText);
-    } catch (e) {}
+  var max429Retries =
+    reqOpts && typeof reqOpts.max429Retries === 'number'
+      ? Math.max(0, Math.min(3, reqOpts.max429Retries))
+      : 2;
 
-    if (code >= 200 && code < 300) {
-      if (
-        parsed &&
-        (parsed.status === false ||
-          parsed.success === false ||
-          parsed.ok === false ||
-          String(parsed.status || '').toLowerCase() === 'error' ||
-          String(parsed.status || '').toLowerCase() === 'failed')
-      ) {
-        var msgErr = parsed.message || parsed.msg || parsed.error || rawText.slice(0, 260);
+  for (var attempt = 0; attempt <= max429Retries; attempt++) {
+    try {
+      var resp = UrlFetchApp.fetch(url, fetchOpts);
+      var code = resp.getResponseCode();
+      var rawText = resp.getContentText() || '';
+      var parsed = null;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch (e) {}
+
+      // Jika Wapisender membalas HTTP 429 (Too Many Attempts), tunggu sesuai Retry-After / backoff lalu coba ulang
+      if (code === 429 && attempt < max429Retries) {
+        var waitSec = attempt === 0 ? 3 : 6;
+        try {
+          var headers = resp.getAllHeaders ? resp.getAllHeaders() : {};
+          var retryAfterRaw = headers['Retry-After'] || headers['retry-after'] || '';
+          var parsedRetry = parseInt(String(retryAfterRaw || ''), 10);
+          if (!isNaN(parsedRetry) && parsedRetry > 0) {
+            waitSec = Math.max(2, Math.min(12, parsedRetry));
+          }
+        } catch (hdrErr) {}
+        try {
+          Utilities.sleep(waitSec * 1000);
+        } catch (slErr) {}
+        continue;
+      }
+
+      if (code >= 200 && code < 300) {
+        if (
+          parsed &&
+          (parsed.status === false ||
+            parsed.success === false ||
+            parsed.ok === false ||
+            String(parsed.status || '').toLowerCase() === 'error' ||
+            String(parsed.status || '').toLowerCase() === 'failed')
+        ) {
+          var msgErr = parsed.message || parsed.msg || parsed.error || rawText.slice(0, 260);
+          return {
+            ok: false,
+            error: 'Wapisender menolak permintaan: ' + String(msgErr),
+            data: parsed,
+            httpCode: code,
+          };
+        }
         return {
-          ok: false,
-          error: 'Wapisender menolak permintaan: ' + String(msgErr),
-          data: parsed,
+          ok: true,
+          error: '',
+          data: parsed !== null ? parsed : rawText,
           httpCode: code,
         };
       }
+
+      var errDetail =
+        (parsed && (parsed.message || parsed.error || parsed.msg)) || rawText.slice(0, 280);
       return {
-        ok: true,
-        error: '',
-        data: parsed !== null ? parsed : rawText,
+        ok: false,
+        error: 'Wapisender HTTP ' + code + ': ' + String(errDetail),
+        data: parsed,
         httpCode: code,
       };
+    } catch (err) {
+      if (attempt < max429Retries) {
+        try {
+          Utilities.sleep(1500);
+        } catch (sErr) {}
+        continue;
+      }
+      return { ok: false, error: 'Gagal menghubungi Wapisender: ' + String(err), data: null };
     }
-
-    var errDetail =
-      (parsed && (parsed.message || parsed.error || parsed.msg)) || rawText.slice(0, 280);
-    return {
-      ok: false,
-      error: 'Wapisender HTTP ' + code + ': ' + String(errDetail),
-      data: parsed,
-      httpCode: code,
-    };
-  } catch (err) {
-    return { ok: false, error: 'Gagal menghubungi Wapisender: ' + String(err), data: null };
   }
+  return { ok: false, error: 'Wapisender HTTP 429: Too Many Attempts.', data: null, httpCode: 429 };
 }
 
 /**
@@ -2440,10 +2477,16 @@ function sendWapisenderMessage_(settings, target, messageText, isGroup, options)
     hasOptionalExtras = true;
   }
 
-  var res = wapisenderApiRequest_(settings, 'POST', '/message/send', payload);
+  var res = wapisenderApiRequest_(settings, 'POST', '/message/send', payload, null, {
+    max429Retries: 2,
+  });
 
-  // Fallback otomatis: bila gagal saat memakai quoted_id / simulate_typing, coba ulang 1x dengan payload minimal bersih
-  if (!res.ok && (hasOptionalExtras || simulateTyping)) {
+  // Fallback otomatis: bila gagal bukan karena 429 saat memakai quoted_id / simulate_typing,
+  // beri jeda 1,2 detik lalu coba ulang 1x dengan payload minimal bersih
+  if (!res.ok && res.httpCode !== 429 && (hasOptionalExtras || simulateTyping)) {
+    try {
+      Utilities.sleep(1200);
+    } catch (slErr) {}
     var fallbackPayload = {
       api_key: cred.apiKey,
       device_key: cred.deviceKey,
@@ -2453,7 +2496,9 @@ function sendWapisenderMessage_(settings, target, messageText, isGroup, options)
     };
     if (payload.group) fallbackPayload.group = payload.group;
     else fallbackPayload.to = payload.to;
-    var retryRes = wapisenderApiRequest_(settings, 'POST', '/message/send', fallbackPayload);
+    var retryRes = wapisenderApiRequest_(settings, 'POST', '/message/send', fallbackPayload, null, {
+      max429Retries: 1,
+    });
     if (retryRes.ok) {
       res = retryRes;
     }
@@ -2487,7 +2532,10 @@ function sendWapisenderReaction_(settings, target, isGroup, messageId, senderJid
     if (sj.indexOf('@') === -1 && /^\d{8,16}$/.test(sj)) sj += '@s.whatsapp.net';
     payload.sender_jid = sj;
   }
-  return wapisenderApiRequest_(settings, 'POST', '/message/reaction', payload);
+  // Reaksi bersifat opsional: jangan retry jika terkena 429 agar jatah rate-limit disimpan untuk balasan utama
+  return wapisenderApiRequest_(settings, 'POST', '/message/reaction', payload, null, {
+    max429Retries: 0,
+  });
 }
 
 function sendWapisenderMedia_(settings, target, isGroup, opts) {
@@ -2584,7 +2632,22 @@ function fetchWapisenderGroups_(settings) {
     device_key: cred.deviceKey,
   });
   if (!res.ok) {
-    throw new Error(res.error || 'Gagal mengambil daftar grup dari Wapisender.');
+    var baseErr = res.error || 'Gagal mengambil daftar grup dari Wapisender.';
+    if (/device must be connected/i.test(baseErr)) {
+      var liveStatusHint = '';
+      try {
+        var devInfo = getWapisenderDeviceInfo_(settings);
+        if (devInfo && devInfo.status) {
+          liveStatusHint = ' (Status perangkat saat ini di Wapisender: "' + devInfo.status + '").';
+        }
+      } catch (infoErr) {}
+      throw new Error(
+        baseErr +
+          liveStatusHint +
+          ' Pastikan perangkat berstatus Connected di dashboard Wapisender → Perangkat, atau gunakan fitur Buka Grup via ID (@g.us).'
+      );
+    }
+    throw new Error(baseErr);
   }
   var rawList = [];
   if (res.data && Array.isArray(res.data.data)) {
@@ -3319,9 +3382,14 @@ function tryBuildPoliteSmallTalkReply_(question, triggerKeyword) {
     var greet = timeWord ? 'Selamat ' + timeWord[1].toLowerCase() : 'Halo';
     return greet + '. Ada informasi resmi DUWD yang ingin Anda tanyakan?';
   }
-  if (/^(halo|hai|hello|hi|permisi|punten|p|tes|test|cek|ping)(\s+(bot|admin|duwd))?$/i.test(q)) {
+  if (
+    /^(halo|hai|hello|hi|permisi|punten|p|tes|test|cek|ping)(\s+(bot|admin|duwd))?$/i.test(q) ||
+    /\b(apakah\s+(kamu|bot|anda)\s+(aktif|online|hidup|nyala|jalan)|bot\s+(aktif|online)|masih\s+aktif|aktif\s*(kah|gak|ga|nggak|tidak|ngga)?\??|sudah\s+aktif)\b/i.test(
+      q
+    )
+  ) {
     return (
-      'Halo, DUWD - WA BOT aktif. Silakan kirim *' +
+      'Ya, DUWD - WA BOT aktif. Silakan kirim *' +
       kw +
       '* beserta pertanyaan Anda terkait informasi resmi DUWD.'
     );
