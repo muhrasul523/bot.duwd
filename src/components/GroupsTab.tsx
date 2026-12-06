@@ -786,7 +786,7 @@ export function GroupsTab({
               </h2>
               <button
                 type="button"
-                disabled={!connection.connected || loadingGroups}
+                disabled={loadingGroups}
                 onClick={() => handleFetchGroups(false)}
                 className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
               >
@@ -851,7 +851,7 @@ export function GroupsTab({
                 />
                 <button
                   type="button"
-                  disabled={!connection.connected || loadingDetail}
+                  disabled={loadingDetail}
                   onClick={() => handleOpenManualGroupJid()}
                   className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-900 text-white text-[11px] font-semibold hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
                 >
@@ -1165,7 +1165,7 @@ export function GroupsTab({
                           </span>
                           <button
                             type="button"
-                            disabled={batchAddingExisting || !addMembersText.trim()}
+                            disabled={batchAddingExisting}
                             onClick={handleBatchAddToExistingGroup}
                             className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-1.5 rounded-xl bg-[#0071E3] text-white text-xs font-semibold hover:bg-[#0062C4] disabled:opacity-50 cursor-pointer"
                           >
@@ -1469,7 +1469,7 @@ export function GroupsTab({
 
       {/* VIEW 2: BUAT GRUP WA BARU DENGAN PENGAMAN ANTI-BAN */}
       {viewMode === 'create' && (
-        <form onSubmit={handleExecuteSafeCreateGroup} className="space-y-6">
+        <form onSubmit={handleExecuteSafeCreateGroup} noValidate className="space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Left: Group Name & Participants Input */}
             <section className="lg:col-span-7 ios-surface rounded-3xl p-6 sm:p-8 space-y-5">
@@ -1553,9 +1553,8 @@ export function GroupsTab({
                     )}
                     <button
                       type="button"
-                      disabled={!createText.trim()}
                       onClick={handleAddCreateManual}
-                      className="px-3.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-45 cursor-pointer"
+                      className="px-3.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
                     >
                       + Tambah ke Daftar
                     </button>
@@ -1643,7 +1642,7 @@ export function GroupsTab({
                   <input
                     type="number"
                     min={2}
-                    max={60}
+                    max={300}
                     value={delayMinSec}
                     onChange={(e) => setDelayMinSec(Number(e.target.value))}
                     className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-mono text-sm tabular-nums"
@@ -1656,7 +1655,7 @@ export function GroupsTab({
                   <input
                     type="number"
                     min={3}
-                    max={90}
+                    max={300}
                     value={delayMaxSec}
                     onChange={(e) => setDelayMaxSec(Number(e.target.value))}
                     className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-mono text-sm tabular-nums"
@@ -1694,7 +1693,7 @@ export function GroupsTab({
                 {inviteFallbackEnabled && (
                   <div className="space-y-2 pt-1 pl-6">
                     <input
-                      type="url"
+                      type="text"
                       value={inviteLinkUrl}
                       onChange={(e) => setInviteLinkUrl(e.target.value)}
                       placeholder="https://chat.whatsapp.com/..."
@@ -1733,12 +1732,7 @@ export function GroupsTab({
                 ) : (
                   <button
                     type="submit"
-                    disabled={
-                      !connection.connected ||
-                      !newGroupName.trim() ||
-                      (createCandidates.length === 0 && !createText.trim())
-                    }
-                    className="w-full inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-2xl bg-[#0071E3] text-white text-sm font-semibold hover:bg-[#0062C4] disabled:opacity-50 cursor-pointer"
+                    className="w-full inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-2xl bg-[#0071E3] text-white text-sm font-semibold hover:bg-[#0062C4] cursor-pointer"
                   >
                     <Send className="w-4 h-4" />
                     Mulai Buat Grup Sekarang

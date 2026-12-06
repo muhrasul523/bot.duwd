@@ -2413,12 +2413,13 @@ function wapisenderApiRequest_(settings, method, path, bodyObj, queryObj, reqOpt
         (code === 400 &&
           (errDetailLower.indexOf('must be connected') !== -1 ||
             errDetailLower.indexOf('not connected') !== -1)) ||
+        code === 500 ||
         code === 502 ||
         code === 503 ||
         code === 504;
       if (isTransientReconnect && attempt === 0 && max429Retries > 0) {
         try {
-          Utilities.sleep(3500);
+          Utilities.sleep(code === 500 ? 2500 : 3500);
         } catch (rcSleepErr) {}
         continue;
       }
@@ -2756,11 +2757,24 @@ function validateWapisenderNumbers_(settings, phones) {
   if (list.length === 0) {
     return [];
   }
-  var payload =
-    list.length === 1
-      ? { device_key: cred.deviceKey, phone: String(list[0]) }
-      : { device_key: cred.deviceKey, phones: list };
-  var res = wapisenderApiRequest_(settings, 'POST', '/device/validate', payload);
+  // Selalu kirim format array `phones: [...]` (termasuk untuk 1 nomor) karena lebih stabil di Wapisender;
+  // jika gagal pada 1 nomor, coba fallback ke parameter tunggal `phone`.
+  var res = wapisenderApiRequest_(settings, 'POST', '/device/validate', {
+    device_key: cred.deviceKey,
+    phones: list,
+  });
+  if (!res.ok && list.length === 1) {
+    try {
+      Utilities.sleep(1500);
+    } catch (valSleepErr) {}
+    var singleFallback = wapisenderApiRequest_(settings, 'POST', '/device/validate', {
+      device_key: cred.deviceKey,
+      phone: String(list[0]),
+    });
+    if (singleFallback.ok) {
+      res = singleFallback;
+    }
+  }
   if (!res.ok) {
     throw new Error(res.error || 'Gagal memvalidasi nomor WhatsApp melalui Wapisender.');
   }

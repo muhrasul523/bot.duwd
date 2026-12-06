@@ -496,9 +496,8 @@ export function NumberValidatorTab({
               </p>
               <button
                 type="button"
-                disabled={!manualText.trim()}
                 onClick={handleAddManualNumbers}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-45 cursor-pointer"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
               >
                 Tambahkan ke Antrean Cek
               </button>
@@ -568,7 +567,7 @@ export function NumberValidatorTab({
               </div>
               <button
                 type="button"
-                disabled={!connection.connected || loadingGroups}
+                disabled={loadingGroups}
                 onClick={handleLoadGroupsForScrap}
                 className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap self-start sm:self-auto cursor-pointer"
               >
@@ -621,7 +620,7 @@ export function NumberValidatorTab({
                 </select>
                 <button
                   type="button"
-                  disabled={!selectedGroupJid || scrapingGroup}
+                  disabled={scrapingGroup}
                   onClick={handleScrapSelectedGroup}
                   className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl bg-[#0071E3] text-white text-xs font-semibold hover:bg-[#0062C4] disabled:opacity-50 whitespace-nowrap cursor-pointer"
                 >
@@ -650,7 +649,7 @@ export function NumberValidatorTab({
                 />
                 <button
                   type="button"
-                  disabled={!connection.connected || !manualGroupJid.trim() || scrapingGroup}
+                  disabled={scrapingGroup}
                   onClick={() => handleScrapGroupByJid(manualGroupJid)}
                   className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
                 >
@@ -750,9 +749,8 @@ export function NumberValidatorTab({
             ) : (
               <button
                 type="button"
-                disabled={!connection.connected || (candidates.length === 0 && !manualText.trim())}
                 onClick={handleStartValidation}
-                className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-2xl bg-[#0071E3] text-white text-xs sm:text-sm font-semibold hover:bg-[#0062C4] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-2xl bg-[#0071E3] text-white text-xs sm:text-sm font-semibold hover:bg-[#0062C4] whitespace-nowrap cursor-pointer"
               >
                 <Play className="w-4 h-4" />
                 Mulai Cek Keaktifan WA
