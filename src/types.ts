@@ -1,4 +1,12 @@
-export type AppTab = 'overview' | 'documents' | 'tester' | 'quota' | 'logs' | 'settings';
+export type AppTab =
+  | 'overview'
+  | 'documents'
+  | 'tester'
+  | 'groups'
+  | 'validator'
+  | 'quota'
+  | 'logs'
+  | 'settings';
 
 export type DocumentStatus = 'ACTIVE' | 'INACTIVE';
 
@@ -174,7 +182,57 @@ export interface GatewayStatusInfo {
 export interface WapisenderGroupItem {
   jid: string;
   name: string;
+  topic?: string;
+  owner?: string;
   participantsCount: number;
+}
+
+export interface WapisenderGroupParticipant {
+  jid: string;
+  phone: string;
+  name: string;
+  isAdmin: boolean;
+  isSuperAdmin: boolean;
+  role: 'super_admin' | 'admin' | 'member';
+  messageCount: number;
+  lastActiveWita: string;
+}
+
+export interface WapisenderGroupDetail {
+  jid: string;
+  name: string;
+  topic: string;
+  owner: string;
+  participantsCount: number;
+  participants: WapisenderGroupParticipant[];
+}
+
+export interface WapisenderJoinRequest {
+  jid: string;
+  phone: string;
+  requestedAt: number;
+}
+
+export interface GroupActivityStat {
+  phone: string;
+  name: string;
+  count: number;
+  lastWita: string;
+}
+
+export interface PhoneCandidate {
+  id: string;
+  name: string;
+  rawPhone: string;
+  normalizedPhone: string;
+  note?: string;
+  source: string;
+}
+
+export interface ValidatedPhoneResult extends PhoneCandidate {
+  valid: boolean;
+  jid: string;
+  checkedAtWita: string;
 }
 
 export interface WapisenderDeviceInfo {

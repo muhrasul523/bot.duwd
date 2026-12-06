@@ -3,8 +3,11 @@ import type {
   DashboardPayload,
   DocumentRecord,
   DocumentStatus,
+  GroupActivityStat,
   WapisenderDeviceInfo,
+  WapisenderGroupDetail,
   WapisenderGroupItem,
+  WapisenderJoinRequest,
 } from '../types';
 
 const STORAGE_URL_KEY = 'duwd_tanya_gas_webapp_url';
@@ -601,6 +604,154 @@ export async function clearBotAnswerCache(
   );
   if (!res.data) {
     throw new Error('Gagal membersihkan cache jawaban.');
+  }
+  return res.data;
+}
+
+export async function validateWapisenderNumbersBatch(
+  webAppUrl: string,
+  adminToken: string,
+  phones: string[]
+): Promise<{ results: { phone: string; valid: boolean; jid: string }[]; total: number }> {
+  const res = await postGasAction<{
+    results: { phone: string; valid: boolean; jid: string }[];
+    total: number;
+  }>(webAppUrl, adminToken, 'validateWapisenderNumbers', { phones });
+  if (!res.data) {
+    throw new Error('Server tidak mengembalikan hasil validasi nomor.');
+  }
+  return res.data;
+}
+
+export async function fetchWapisenderGroupDetail(
+  webAppUrl: string,
+  adminToken: string,
+  groupJid: string
+): Promise<WapisenderGroupDetail> {
+  const res = await postGasAction<WapisenderGroupDetail>(
+    webAppUrl,
+    adminToken,
+    'getWapisenderGroupInfo',
+    { groupJid }
+  );
+  if (!res.data) {
+    throw new Error('Detail peserta grup tidak dikembalikan oleh server.');
+  }
+  return res.data;
+}
+
+export async function createWapisenderGroup(
+  webAppUrl: string,
+  adminToken: string,
+  name: string,
+  participants: string[]
+): Promise<{ jid: string; name: string; message: string }> {
+  const res = await postGasAction<{ jid: string; name: string; message: string }>(
+    webAppUrl,
+    adminToken,
+    'createWapisenderGroup',
+    { name, participants }
+  );
+  if (!res.data) {
+    throw new Error('Pembuatan grup baru gagal diproses oleh server.');
+  }
+  return res.data;
+}
+
+export async function updateWapisenderGroupParticipants(
+  webAppUrl: string,
+  adminToken: string,
+  groupJid: string,
+  participantAction: 'add' | 'remove' | 'promote' | 'demote',
+  participants: string[]
+): Promise<{ ok: boolean; action: string; count: number; message: string }> {
+  const res = await postGasAction<{
+    ok: boolean;
+    action: string;
+    count: number;
+    message: string;
+  }>(webAppUrl, adminToken, 'updateWapisenderGroupParticipants', {
+    groupJid,
+    participantAction,
+    participants,
+  });
+  if (!res.data) {
+    throw new Error('Pembaruan peserta grup gagal diproses.');
+  }
+  return res.data;
+}
+
+export async function fetchWapisenderGroupJoinRequests(
+  webAppUrl: string,
+  adminToken: string,
+  groupJid: string
+): Promise<{ requests: WapisenderJoinRequest[]; total: number }> {
+  const res = await postGasAction<{ requests: WapisenderJoinRequest[]; total: number }>(
+    webAppUrl,
+    adminToken,
+    'getWapisenderGroupJoinRequests',
+    { groupJid }
+  );
+  if (!res.data) {
+    throw new Error('Daftar permintaan gabung tidak dikembalikan.');
+  }
+  return res.data;
+}
+
+export async function updateWapisenderGroupJoinRequests(
+  webAppUrl: string,
+  adminToken: string,
+  groupJid: string,
+  requestAction: 'approve' | 'reject',
+  participants: string[]
+): Promise<{ ok: boolean; action: string; count: number; message: string }> {
+  const res = await postGasAction<{
+    ok: boolean;
+    action: string;
+    count: number;
+    message: string;
+  }>(webAppUrl, adminToken, 'updateWapisenderGroupJoinRequests', {
+    groupJid,
+    requestAction,
+    participants,
+  });
+  if (!res.data) {
+    throw new Error('Pemrosesan join request gagal.');
+  }
+  return res.data;
+}
+
+export async function sendWapisenderInviteMessage(
+  webAppUrl: string,
+  adminToken: string,
+  phone: string,
+  message: string
+): Promise<{ sent: boolean; phone: string }> {
+  const res = await postGasAction<{ sent: boolean; phone: string }>(
+    webAppUrl,
+    adminToken,
+    'sendWapisenderInviteMessage',
+    { phone, message }
+  );
+  if (!res.data) {
+    throw new Error('Gagal mengirim pesan undangan grup.');
+  }
+  return res.data;
+}
+
+export async function fetchGroupActivityStats(
+  webAppUrl: string,
+  adminToken: string,
+  groupJid: string
+): Promise<{ items: GroupActivityStat[]; totalTracked: number }> {
+  const res = await postGasAction<{ items: GroupActivityStat[]; totalTracked: number }>(
+    webAppUrl,
+    adminToken,
+    'getGroupActivityStats',
+    { groupJid }
+  );
+  if (!res.data) {
+    throw new Error('Data aktivitas grup tidak dikembalikan.');
   }
   return res.data;
 }

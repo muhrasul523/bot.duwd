@@ -7,13 +7,17 @@ import {
   LayoutDashboard,
   Loader2,
   MessageSquareText,
+  PhoneCall,
   Settings2,
   UploadCloud,
+  Users,
   X,
 } from 'lucide-react';
 import { BotTesterTab } from './components/BotTesterTab';
 import { DocumentsTab } from './components/DocumentsTab';
+import { GroupsTab } from './components/GroupsTab';
 import { LogsTab } from './components/LogsTab';
+import { NumberValidatorTab } from './components/NumberValidatorTab';
 import { OverviewTab } from './components/OverviewTab';
 import { QuotaTab } from './components/QuotaTab';
 import { SettingsDeployTab } from './components/SettingsDeployTab';
@@ -25,13 +29,21 @@ import {
   saveFaviconLocally,
   saveWebAppUrl,
 } from './services/gasApi';
-import type { AppTab, ConnectionConfig, DashboardPayload, ToastNotice } from './types';
+import type {
+  AppTab,
+  ConnectionConfig,
+  DashboardPayload,
+  PhoneCandidate,
+  ToastNotice,
+} from './types';
 
 const NAV_ITEMS: { id: AppTab; label: string; shortLabel: string; icon: typeof LayoutDashboard }[] =
   [
     { id: 'overview', label: 'Ringkasan', shortLabel: 'Ringkasan', icon: LayoutDashboard },
     { id: 'documents', label: 'Dokumen', shortLabel: 'Dokumen', icon: FileText },
     { id: 'tester', label: 'Uji Bot', shortLabel: 'Uji Bot', icon: MessageSquareText },
+    { id: 'groups', label: 'Grup WA', shortLabel: 'Grup WA', icon: Users },
+    { id: 'validator', label: 'Cek Nomor', shortLabel: 'Cek WA', icon: PhoneCall },
     { id: 'quota', label: 'Kuota', shortLabel: 'Kuota', icon: Gauge },
     { id: 'logs', label: 'Riwayat', shortLabel: 'Riwayat', icon: History },
     { id: 'settings', label: 'Pengaturan', shortLabel: 'Atur', icon: Settings2 },
@@ -51,6 +63,12 @@ export default function App() {
   const [prefillAdminGroup, setPrefillAdminGroup] = useState<{ id: string; name?: string } | null>(
     null
   );
+  const [prefillValidatorCandidates, setPrefillValidatorCandidates] = useState<
+    PhoneCandidate[] | null
+  >(null);
+  const [prefillCreateGroupCandidates, setPrefillCreateGroupCandidates] = useState<
+    PhoneCandidate[] | null
+  >(null);
 
   useEffect(() => {
     const cached = loadSavedFavicon();
@@ -163,6 +181,24 @@ export default function App() {
     setPrefillAdminGroup(null);
   }, []);
 
+  const handleSendParticipantsToValidator = useCallback((candidates: PhoneCandidate[]) => {
+    setPrefillValidatorCandidates(candidates);
+    setActiveTab('validator');
+  }, []);
+
+  const handleClearPrefillValidator = useCallback(() => {
+    setPrefillValidatorCandidates(null);
+  }, []);
+
+  const handleSendActiveToCreateGroup = useCallback((candidates: PhoneCandidate[]) => {
+    setPrefillCreateGroupCandidates(candidates);
+    setActiveTab('groups');
+  }, []);
+
+  const handleClearPrefillCreateGroup = useCallback(() => {
+    setPrefillCreateGroupCandidates(null);
+  }, []);
+
   return (
     <div className="min-h-dvh flex flex-col">
       {/* Top Navigation Bar: Strict 3-Zone Contract on Desktop, Compact 52px on Mobile */}
@@ -177,10 +213,10 @@ export default function App() {
             DUWD - WA BOT
           </button>
 
-          {/* Zone 2: 5 Clean Single-Line Text Navigation Links (Desktop) */}
+          {/* Zone 2: Clean Single-Line Text Navigation Links (Desktop) */}
           <nav
             aria-label="Navigasi utama"
-            className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600"
+            className="hidden md:flex items-center gap-4 lg:gap-5 text-sm font-medium text-slate-600 overflow-x-auto"
           >
             {NAV_ITEMS.map((item) => {
               const isActive = activeTab === item.id;
@@ -306,6 +342,30 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'groups' && (
+          <GroupsTab
+            connection={connection}
+            prefillCreateCandidates={prefillCreateGroupCandidates}
+            onClearPrefillCreateCandidates={handleClearPrefillCreateGroup}
+            onSendParticipantsToValidator={handleSendParticipantsToValidator}
+            onUseAsAdminGroup={handleUseDetectedGroupId}
+            onNavigate={setActiveTab}
+            onNotify={notify}
+          />
+        )}
+
+        {activeTab === 'validator' && (
+          <NumberValidatorTab
+            connection={connection}
+            dashboard={dashboard}
+            prefillCandidates={prefillValidatorCandidates}
+            onClearPrefillCandidates={handleClearPrefillValidator}
+            onSendActiveToCreateGroup={handleSendActiveToCreateGroup}
+            onNavigate={setActiveTab}
+            onNotify={notify}
+          />
+        )}
+
         {activeTab === 'quota' && (
           <QuotaTab
             connection={connection}
@@ -356,12 +416,12 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Mobile Fixed Bottom Tab Bar (Thumb-Zone Ergonomics, compact 60px) */}
+      {/* Mobile Fixed Bottom Tab Bar (Horizontally Scrollable Thumb-Zone Bar) */}
       <nav
         aria-label="Navigasi seluler"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 ios-glass-bar border-t border-slate-200/85 pb-safe"
       >
-        <div className="grid grid-cols-6 items-center h-[60px]">
+        <div className="flex items-center overflow-x-auto h-[60px] px-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -370,7 +430,7 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+                className={`min-w-[68px] flex-1 min-h-[44px] px-1.5 flex flex-col items-center justify-center gap-0.5 transition-colors shrink-0 cursor-pointer ${
                   isActive ? 'text-[#0071E3]' : 'text-slate-500 hover:text-slate-900'
                 }`}
               >
