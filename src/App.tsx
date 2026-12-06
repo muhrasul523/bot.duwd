@@ -24,6 +24,7 @@ import { GroupsTab } from './components/GroupsTab';
 import { LogsTab } from './components/LogsTab';
 import { NumberValidatorTab } from './components/NumberValidatorTab';
 import { OverviewTab } from './components/OverviewTab';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { QuotaTab } from './components/QuotaTab';
 import { SettingsDeployTab } from './components/SettingsDeployTab';
 import {
@@ -314,6 +315,10 @@ export default function App() {
 
         {renderSidebarNav(sidebarCollapsed)}
 
+        <div className={sidebarCollapsed ? 'px-2.5 pb-3' : 'px-3 pb-3'}>
+          <PWAInstallButton variant={sidebarCollapsed ? 'icon' : 'sidebar'} />
+        </div>
+
         {!sidebarCollapsed && (
           <div className="px-4 py-3 border-t border-slate-200/80 text-[11px] text-slate-500">
             <p className="font-medium text-slate-700 truncate">
@@ -352,7 +357,10 @@ export default function App() {
               </button>
             </div>
             {renderSidebarNav(false)}
-            <div className="px-4 py-3 border-t border-slate-200/80 text-[11px] text-slate-500">
+            <div className="px-3 pb-3">
+              <PWAInstallButton variant="sidebar" />
+            </div>
+            <div className="px-4 py-3 border-t border-slate-200/80 text-[11px] text-slate-500 pb-safe">
               <p className="font-medium text-slate-700 truncate">
                 {connection.connected ? 'Terhubung ke Apps Script' : 'Sesi belum terhubung'}
               </p>
@@ -366,8 +374,8 @@ export default function App() {
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Slim Contextual Top Bar */}
         <header className="sticky top-0 z-30 ios-glass-bar border-b border-slate-200/80">
-          <div className="w-[97%] mx-auto h-14 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3 min-w-0">
+          <div className="w-[97%] mx-auto h-12 lg:h-14 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileDrawerOpen(true)}
@@ -382,7 +390,7 @@ export default function App() {
                   onClick={() => handleSelectTab('overview')}
                   className="lg:hidden font-display font-bold text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  DUWD - WA BOT
+                  DUWD Bot
                 </button>
                 <span className="lg:hidden text-slate-300" aria-hidden="true">
                   /
@@ -399,11 +407,14 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex items-center shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="lg:hidden">
+                <PWAInstallButton variant="compact" />
+              </div>
               <button
                 type="button"
                 onClick={() => handleSelectTab('documents')}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 sm:px-4 py-1.5 rounded-xl bg-[#0071E3] text-white text-xs sm:text-sm font-semibold hover:bg-[#0062C4] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[36px] lg:min-h-[38px] px-3 sm:px-4 py-1.5 rounded-xl bg-[#0071E3] text-white text-xs sm:text-sm font-semibold hover:bg-[#0062C4] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <UploadCloud className="w-4 h-4" />
                 <span className="hidden sm:inline">Unggah Dokumen</span>
@@ -424,7 +435,7 @@ export default function App() {
         </header>
 
         {/* Main Content Viewport: 97% Full-Screen Width */}
-        <main className="flex-1 w-[97%] mx-auto py-5 sm:py-6 pb-12">
+        <main className="flex-1 w-[97%] mx-auto py-5 sm:py-6 pb-24 lg:pb-12">
           {/* Live Background Group Creation Banner: tetap berjalan saat berpindah tab */}
           {backgroundGroupJob?.running && activeTab !== 'groups' && (
             <div className="mb-5 ios-surface rounded-2xl px-4 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border border-[#0071E3]/25 bg-[#0071E3]/[0.04]">
@@ -599,8 +610,8 @@ export default function App() {
           {activeTab === 'blueprints' && <BlueprintsTab onNotify={notify} />}
         </main>
 
-        {/* Quiet Footer */}
-        <footer className="border-t border-slate-200/70 py-4">
+        {/* Quiet Footer (Desktop) */}
+        <footer className="hidden lg:block border-t border-slate-200/70 py-4">
           <div className="w-[97%] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
             <span>Departemen Urusan Wilayah dan Daerah (DUWD) · DUWD - WA BOT</span>
             <span>bot.duwd.web.id · Layanan Arsip &amp; Asisten WhatsApp</span>
@@ -608,11 +619,59 @@ export default function App() {
         </footer>
       </div>
 
+      {/* Mobile Native-Style Quick Bottom Navigation (5 Thumb-Zone Actions) */}
+      <nav
+        aria-label="Navigasi cepat seluler"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 ios-glass-bar border-t border-slate-200/85 pb-safe"
+      >
+        <div className="grid grid-cols-5 h-[56px]">
+          {[
+            { id: 'overview' as const, label: 'Beranda', icon: LayoutDashboard },
+            { id: 'groups' as const, label: 'Grup WA', icon: Users },
+            { id: 'validator' as const, label: 'Cek WA', icon: PhoneCall },
+            { id: 'tester' as const, label: 'Uji Bot', icon: MessageSquareText },
+          ].map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleSelectTab(item.id)}
+                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+                  isActive ? 'text-[#0071E3]' : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[10px] font-semibold tracking-tight whitespace-nowrap">
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMobileDrawerOpen(true)}
+            className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+              mobileDrawerOpen ? 'text-[#0071E3]' : 'text-slate-500 hover:text-slate-900'
+            }`}
+          >
+            <Menu className="w-5 h-5" />
+            <span className="text-[10px] font-semibold tracking-tight whitespace-nowrap">
+              Menu
+            </span>
+          </button>
+        </div>
+      </nav>
+
+      {/* Offline Connectivity Banner */}
+      <OfflineIndicator />
+
       {/* Non-Blocking Toast Stack */}
       {toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="fixed bottom-5 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)]"
+          className="fixed bottom-20 lg:bottom-5 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)]"
         >
           {toasts.map((toast) => (
             <div

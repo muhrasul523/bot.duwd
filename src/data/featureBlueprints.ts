@@ -1,3 +1,4 @@
+import bp00 from '../../feature-blueprints/00-setup-awal-github-pages-anti-blank-dan-mobile-pwa.txt?raw';
 import bp01 from '../../feature-blueprints/01-arsitektur-gas-sheets-github-pages.txt?raw';
 import bp02 from '../../feature-blueprints/02-gateway-wapisender-dan-rechat-dual-provider.txt?raw';
 import bp03 from '../../feature-blueprints/03-fitur-ai-rag-dokumen-dan-cache-pintar.txt?raw';
@@ -56,6 +57,15 @@ function createItem(
 }
 
 export const FEATURE_BLUEPRINTS: FeatureBlueprintItem[] = [
+  createItem(
+    'bp-00',
+    '00',
+    '00-setup-awal-github-pages-anti-blank-dan-mobile-pwa.txt',
+    'Setup Awal GitHub Pages (Langsung Jalan) & Mobile App PWA',
+    'Fondasi',
+    'Panduan lengkap anti layar putih & anti 404 saat push pertama (base ./, npm --legacy-peer-deps, deploy.yml, 404.html, CNAME, ErrorBoundary) + opsi Mobile App PWA siap install di HP Android & iPhone.',
+    bp00
+  ),
   createItem(
     'bp-01',
     '01',

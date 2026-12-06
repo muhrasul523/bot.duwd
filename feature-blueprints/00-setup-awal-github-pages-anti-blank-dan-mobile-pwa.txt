@@ -1,0 +1,287 @@
+================================================================================
+MODUL 00: SETUP AWAL GITHUB PAGES (ANTI LAYAR PUTIH / 404) & MOBILE APP (PWA)
+================================================================================
+Kategori     : Fondasi Deploy & Mobile App
+Cocok Untuk  : Semua aplikasi web React + Vite + TypeScript agar LANGSUNG JALAN
+               saat pertama kali push ke GitHub Pages & langsung bisa diinstal
+               sebagai Aplikasi HP (Android & iPhone).
+Cara Pakai   : Unggah file .txt ini di awal pembuatan proyek baru Anda lalu
+               instruksikan agar seluruh struktur build, workflow GitHub,
+               penanganan 404, dan opsi Mobile App PWA langsung disiapkan sejak
+               hari pertama.
+
+================================================================================
+BAGIAN A — PENYEBAB LAYAR PUTIH / 404 SAAT DEPLOY PERTAMA & SOLUSI PASTINYA
+================================================================================
+Banyak aplikasi React/Vite tampil layar putih kosong atau "404 Page Not Found"
+saat pertama kali di-push ke GitHub Pages karena 5 kesalahan klasik:
+  1. `vite.config.ts` tidak memakai `base: './'` -> path file JS/CSS mengarah ke
+     `/assets/...` sehingga gagal dimuat (404) pada URL `user.github.io/repo/`.
+  2. GitHub Pages masih disetel "Deploy from a branch (main / root)" sehingga
+     membaca file mentah `index.html` dengan `/src/main.tsx`, bukan hasil build
+     folder `dist/`.
+  3. Workflow Actions memakai `npm ci` yang kaku -> langsung gagal build saat
+     `package-lock.json` belum ada atau ada konflik peer dependency React 19 /
+     Vite 8 / plugin baru.
+  4. Tidak ada `public/404.html` -> saat reload halaman di subpath langsung
+     muncul error 404 bawaan GitHub.
+  5. Tidak ada `ErrorBoundary` React -> 1 error kecil di JS membuat seluruh
+     layar jadi putih kosong tanpa pesan apapun.
+
+Menerapkan seluruh konfigurasi di bawah ini menjamin aplikasi LANGSUNG TERBUKA
+DAN BERJALAN NORMAL pada push pertama.
+
+--------------------------------------------------------------------------------
+1. PENGATURAN `package.json` & `npm` (SIAP BUILD CEPAT & ANTI KONFLIK)
+--------------------------------------------------------------------------------
+Pastikan `package.json` memiliki struktur dasar berikut:
+{
+  "name": "nama-aplikasi-anda",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port=3000 --host=0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview",
+    "lint": "tsc --noEmit"
+  }
+}
+
+Aturan Penting npm / Node.js:
+- Gunakan **Node.js 22** (LTS terbaru) di GitHub Actions.
+- Saat instalasi paket di workflow CI/CD, WAJIB gunakan:
+    `npm install --legacy-peer-deps`
+  Alasan: tahan terhadap perbedaan versi `package-lock.json` maupun konflik peer
+  dependency antar paket (misal React 19 + Vite 8 + vite-plugin-pwa) sehingga
+  proses build GitHub Actions tidak mudah gagal merah.
+- Jika memakai Vite + TypeScript, pastikan `tsconfig.json` memiliki:
+    `"types": ["vite/client", "vite-plugin-pwa/client"]`
+    `"noEmit": true`
+- Sebelum push, selalu jalankan 2 perintah verifikasi lokal:
+    1) `npm run lint`  (memastikan 0 error TypeScript)
+    2) `npm run build` (memastikan folder `dist/` berhasil terbentuk)
+
+--------------------------------------------------------------------------------
+2. KONFIGURASI `vite.config.ts` (WAJIB `base: './'` + PWA)
+--------------------------------------------------------------------------------
+```ts
+import tailwindcss from '@tailwindcss/vite';
+import react from '@vitejs/plugin-react';
+import path from 'path';
+import { defineConfig } from 'vite';
+import { VitePWA } from 'vite-plugin-pwa';
+
+export default defineConfig(() => ({
+  // WAJIB './' agar asset tidak 404 di username.github.io/repo maupun domain kustom
+  base: './',
+  plugins: [
+    react(),
+    tailwindcss(),
+    VitePWA({
+      registerType: 'autoUpdate',
+      includeAssets: [
+        'favicon.svg',
+        'apple-touch-icon.png',
+        'pwa-192x192.png',
+        'pwa-512x512.png',
+        'pwa-maskable-512x512.png',
+      ],
+      manifest: {
+        id: '/',
+        name: 'Nama Lengkap Aplikasi',
+        short_name: 'NamaApp', // WAJIB <= 12 karakter agar tidak terpotong di layar HP
+        description: 'Deskripsi singkat 1-2 kalimat aplikasi Anda.',
+        theme_color: '#0071E3',
+        background_color: '#f6f8fc',
+        display: 'standalone',
+        orientation: 'portrait-primary',
+        start_url: './',
+        scope: './',
+        lang: 'id',
+        icons: [
+          { src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: 'pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: 'pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        ],
+      },
+      workbox: {
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+      },
+      devOptions: {
+        enabled: true,
+        type: 'module',
+      },
+    }),
+  ],
+  resolve: {
+    alias: { '@': path.resolve(__dirname, '.') },
+  },
+}));
+```
+
+--------------------------------------------------------------------------------
+3. FILE WORKFLOW GITHUB ACTIONS: `.github/workflows/deploy.yml`
+--------------------------------------------------------------------------------
+Simpan persis di `.github/workflows/deploy.yml`:
+
+```yaml
+name: Deploy Aplikasi ke GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build Vite frontend
+        run: npm run build
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload build artifact (dist)
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./dist
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+```
+
+--------------------------------------------------------------------------------
+4. FILE WAJIB DI FOLDER `public/` (ANTI 404, DOMAIN KUSTOM, FAVICON & OG WA)
+--------------------------------------------------------------------------------
+a) `public/404.html`:
+   Otomatis mengalihkan pengunjung kembali ke root aplikasi jika membuka path
+   tertentu langsung atau menekan refresh (F5):
+   - Jika berjalan di `*.github.io/nama-repo/...`, redirect ke `/nama-repo/`.
+   - Jika berjalan di domain kustom (`app.domain.id`), redirect ke `/`.
+
+b) `public/CNAME` (khusus jika memakai domain kustom):
+   Isi HANYA 1 baris nama domain tanpa `https://` dan tanpa `/` di akhir.
+   Contoh: `bot.duwd.web.id`
+
+c) Aset Gambar & Ikon di `public/`:
+   - `public/favicon.svg`             : Ikon tab browser vektor tajam.
+   - `public/pwa-192x192.png`         : Ikon standar Android/Chrome 192x192 PNG.
+   - `public/pwa-512x512.png`         : Ikon standar splash screen 512x512 PNG.
+   - `public/pwa-maskable-512x512.png`: Ikon maskable 512x512 PNG dengan margin
+                                        aman (safe-zone) 15% di seluruh sisi agar
+                                        tidak terpotong bentuk bulat/squircle Android.
+   - `public/apple-touch-icon.png`    : Ikon 180x180 PNG penuh (iOS Safari TIDAK
+                                        mendukung SVG untuk ikon Home Screen).
+   - `public/og-preview.png`          : Gambar 1200x630 PNG untuk preview link
+                                        WhatsApp berukuran besar (`og:image`).
+
+d) `src/components/ErrorBoundary.tsx` & `src/main.tsx`:
+   - Bungkus `<App />` dengan `<ErrorBoundary>` agar jika terjadi error runtime,
+     pengguna melihat kartu info + tombol "Muat Ulang Aplikasi", BUKAN layar putih.
+
+--------------------------------------------------------------------------------
+5. URUTAN SETTING DI GITHUB (CUKUP 1 KALI SAAT PERTAMA BUAT REPO)
+--------------------------------------------------------------------------------
+1) Push kode proyek ke branch `main` di repositori GitHub.
+2) Buka GitHub Repo -> klik tab **Settings** -> menu kiri **Pages**.
+3) Pada bagian **Build and deployment**, ubah **Source** menjadi:
+   **GitHub Actions** (JANGAN pilih "Deploy from a branch"!).
+4) Jika memakai domain kustom:
+   - Di DNS domain (Cloudflare / Niagahoster / Rumahweb):
+     * Subdomain (contoh `bot.domain.id`): buat record **CNAME** mengarah ke
+       `<username-github>.github.io`.
+     * Domain utama (`domain.id`): buat 4 **A Record** ke IP GitHub Pages
+       (`185.199.108.153`, `185.199.109.153`, `185.199.110.153`, `185.199.111.153`).
+   - Pastikan file `public/CNAME` berisi nama domain tersebut, lalu centang
+     **Enforce HTTPS** di halaman Settings -> Pages setelah sertifikat SSL aktif.
+5) Buka tab **Actions** -> pastikan workflow **Deploy** berwarna hijau.
+   Aplikasi langsung online dan siap dibuka!
+
+================================================================================
+BAGIAN B — OPSI MOBILE APP SIAP INSTALL DI HP (PWA ANDROID & IPHONE)
+================================================================================
+Agar aplikasi web langsung bisa diunduh dan dibuka seperti aplikasi native HP
+(layar penuh tanpa bar alamat browser, ikon sendiri di Home Screen, otomatis
+update setiap kali push ke GitHub):
+
+1. META TAG WAJIB DI `index.html`:
+   ```html
+   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+   <meta name="theme-color" content="#0071E3" />
+   <meta name="mobile-web-app-capable" content="yes" />
+   <meta name="apple-mobile-web-app-capable" content="yes" />
+   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+   <meta name="apple-mobile-web-app-title" content="NamaApp" />
+   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+   ```
+
+2. REGISTRASI SERVICE WORKER DI `src/main.tsx`:
+   ```ts
+   import { registerSW } from 'virtual:pwa-register';
+   if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+     registerSW({ immediate: true });
+   }
+   ```
+   Dengan `registerType: 'autoUpdate'`, setiap kali Anda memperbarui aplikasi di
+   GitHub Pages, aplikasi di HP pengguna otomatis memperbarui diri tanpa perlu
+   install ulang!
+
+3. TOMBOL INSTALL DI DALAM APLIKASI (`usePWAInstall.ts` + `PWAInstallButton.tsx`):
+   - Tangkap event `beforeinstallprompt` (Chrome/Edge Android & Desktop) agar
+     tombol **"Install Aplikasi HP"** langsung memunculkan pop-up pasang 1-klik.
+   - Deteksi mode `standalone` (`display-mode: standalone` / `navigator.standalone`):
+     otomatis sembunyikan tombol Install jika aplikasi sudah dibuka dari ikon HP.
+   - Deteksi iPhone/iPad (`isIOS`): tampilkan panduan pop-up Bahasa Indonesia
+     yang ramah ("Ketuk Bagikan -> Tambahkan ke Layar Utama") karena Safari iOS
+     tidak mendukung event `beforeinstallprompt`.
+   - Tambahkan `OfflineIndicator` (`navigator.onLine` + event `online`/`offline`)
+     agar pengguna tahu jika sinyal HP terputus.
+
+4. STANDAR UX RAMAH HP (MOBILE-FIRST ERGONOMICS):
+   - Tombol sentuh minimal `44x44px` (`min-h-[44px]`).
+   - Sediakan **Bottom Navigation Bar** khusus HP (`lg:hidden`, 5 menu harian
+     utama + tombol `Menu` untuk membuka drawer lengkap) dengan padding aman
+     iPhone notch (`pb-safe`: `padding-bottom: env(safe-area-inset-bottom)`).
+   - Pastikan total tinggi header + bottom bar di HP <= 15% tinggi layar agar
+     ruang baca tetap lega.
+
+5. OPSIONAL — MEMBUAT FILE `.APK` ANDROID DARI PWA:
+   - Jika suatu saat ingin membagikan file `.apk` langsung atau mengunggah ke
+     Google Play Store, buka `https://www.pwabuilder.com`, masukkan URL GitHub
+     Pages aplikasi Anda (contoh `https://bot.duwd.web.id`), lalu klik
+     **Package for Stores -> Android (Trusted Web Activity / APK)**. Karena
+     manifest, service worker, dan ikon maskable sudah 100% sesuai standar,
+     file `.apk` bisa langsung diunduh tanpa menulis ulang kode!
+================================================================================

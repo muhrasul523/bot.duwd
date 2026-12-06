@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DUWD - WA BOT</title>
+    <script>
+      (function () {
+        var base = window.location.pathname.split('/').slice(0, 2).join('/');
+        if (window.location.hostname.indexOf('github.io') !== -1 && base && base !== '/') {
+          window.location.replace(window.location.origin + base + '/');
+        } else {
+          window.location.replace(window.location.origin + '/');
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <noscript>
+      <p>Mengalihkan ke halaman utama DUWD - WA BOT...</p>
+      <p><a href="./">Buka DUWD - WA BOT</a></p>
+    </noscript>
+  </body>
+</html>

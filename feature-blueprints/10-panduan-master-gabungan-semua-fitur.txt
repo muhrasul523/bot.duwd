@@ -8,12 +8,16 @@ Cocok Untuk  : Membangun ulang seluruh sistem portal Bot WA + AI + Grup Manager
 --------------------------------------------------------------------------------
 RINGKASAN ARSITEKTUR END-TO-END
 --------------------------------------------------------------------------------
-1. Frontend (React + TypeScript + Tailwind CSS v4 + Vite -> GitHub Pages):
-   - Layout modern: Sidebar Navigasi Kiri tetap (`w-60`, drawer di HP) +
-     Area Konten Lebar Penuh (~97% layar) + Header kontekstual tipis.
-   - Siap GitHub Pages sejak awal: `vite.config.ts` (`base: './'`),
-     `.github/workflows/deploy.yml`, `public/404.html`, `public/CNAME`,
-     `public/favicon.svg`, meta tag Open Graph WhatsApp 1200x630, `ErrorBoundary`.
+1. Frontend (React + TypeScript + Tailwind CSS v4 + Vite -> GitHub Pages + PWA):
+   - Layout modern: Sidebar Navigasi Kiri tetap (`w-60`, drawer + bottom nav 5
+     tombol cepat di HP) + Area Konten Lebar Penuh (~97% layar).
+   - Siap GitHub Pages langsung jalan sejak push pertama (lihat Modul 00):
+     `vite.config.ts` (`base: './'` + `VitePWA`), `.github/workflows/deploy.yml`
+     (`npm install --legacy-peer-deps` + Node 22 + `deploy-pages@v4`),
+     `public/404.html`, `public/CNAME`, `public/favicon.svg`, `public/og-preview.png`
+     (1200x630), ikon PWA (`192x192`, `512x512`, `maskable`, `apple-touch-icon.png`),
+     `ErrorBoundary`, tombol Install Aplikasi HP (Android 1-klik + panduan iOS),
+     Service Worker autoUpdate, dan indikator mode offline.
    - Menu Utama:
      * Ringkasan     : KPI real-time (Dokumen aktif, Chunks, Total Chat, Kuota,
                        Status Gateway, Diagnostik Webhook).
