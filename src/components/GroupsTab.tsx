@@ -585,11 +585,14 @@ export function GroupsTab({
       );
 
       // Jika Wapisender mengantrekan pembuatan grup tanpa langsung memberi JID,
-      // tunggu 6 detik lalu coba cari JID grup baru tersebut secara otomatis agar batch lanjutan bisa berjalan.
+      // tunggu bertahap (maks 2x10 detik) lalu cari JID grup baru tersebut secara otomatis agar batch lanjutan bisa berjalan.
       if (remaining.length > 0 && !newJid && !stopCreateRef.current) {
-        pushLog('Menunggu 6 detik agar antrean pembuatan grup selesai lalu mencari Group JID otomatis...');
-        await sleepMs(6000);
-        if (!stopCreateRef.current) {
+        for (let pollAttempt = 1; pollAttempt <= 2 && !newJid && !stopCreateRef.current; pollAttempt++) {
+          pushLog(
+            `Menunggu 10 detik (percobaan ${pollAttempt}/2) agar antrean pembuatan grup selesai lalu mencari Group JID otomatis...`
+          );
+          await sleepMs(10000);
+          if (stopCreateRef.current) break;
           const latestGroups = await handleFetchGroups(true);
           const matched = latestGroups.find(
             (g) => g.name.trim().toLowerCase() === cleanName.toLowerCase()

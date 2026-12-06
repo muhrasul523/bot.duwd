@@ -1207,8 +1207,16 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       isPriority: isPriorityRole,
     };
 
-    // Opsional (khusus Wapisender): kirim reaksi singkat (misal ⏳) saat mulai memproses
+    var smallTalkEnabledFast =
+      String(settings.smalltalk_enabled || 'true').toLowerCase() !== 'false';
+    var isInstantSmallTalk =
+      smallTalkEnabledFast && Boolean(tryBuildPoliteSmallTalkReply_(extracted.question, trigger));
+
+    // Opsional (khusus Wapisender): kirim reaksi singkat (misal ⏳) hanya untuk pertanyaan AI/dokumen
+    // (bukan sapaan instan 0-token) agar tidak bertabrakan dengan pengiriman balasan utama di Wapisender
+    var reactionSentAtMs = 0;
     if (
+      !isInstantSmallTalk &&
       getActiveWaProvider_(settings) === 'wapisender' &&
       String(settings.wapisender_react_processing || 'true').toLowerCase() !== 'false' &&
       msg.messageId &&
@@ -1224,6 +1232,7 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
           effectiveSenderJid,
           procEmoji
         );
+        reactionSentAtMs = Date.now();
       } catch (reactErr) {}
     }
 
@@ -1347,6 +1356,15 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
     }
 
     // 6D. Kirim balasan ke WhatsApp via Gateway Aktif (Wapisender / ReChat)
+    // Pastikan jeda minimal 2 detik setelah reaksi emoji (misal saat jawaban berasal dari cache) agar tidak kena HTTP 429
+    if (reactionSentAtMs > 0) {
+      var elapsedSinceReact = Date.now() - reactionSentAtMs;
+      if (elapsedSinceReact < 2200) {
+        try {
+          Utilities.sleep(2200 - elapsedSinceReact);
+        } catch (reactSleepErr) {}
+      }
+    }
     var sendResult = sendMiposMessage_(
       settings,
       targetDestination,
@@ -1425,13 +1443,16 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       if (lastTxUsage) {
         saveLastUsageTx_(lastTxUsage);
       }
-      // Beri jeda singkat untuk Wapisender agar notifikasi grup admin tidak bertabrakan dengan balasan utama (anti HTTP 429)
-      if (sendResult.ok && getActiveWaProvider_(settings) === 'wapisender') {
-        try {
-          Utilities.sleep(2500);
-        } catch (sleepErr) {}
+      // Hanya kirim notifikasi update kuota ke Grup Admin bila balasan utama berhasil terkirim
+      // dan beri jeda 3 detik untuk Wapisender agar tidak memicu batas concurrency / HTTP 429
+      if (sendResult.ok) {
+        if (getActiveWaProvider_(settings) === 'wapisender') {
+          try {
+            Utilities.sleep(3000);
+          } catch (sleepErr) {}
+        }
+        maybeNotifyAdminGroupQuota_(ss, settings, contextOrigin, lastTxUsage);
       }
-      maybeNotifyAdminGroupQuota_(ss, settings, contextOrigin, lastTxUsage);
     } catch (notifyErr) {}
 
     return jsonResponse_({
@@ -2387,6 +2408,20 @@ function wapisenderApiRequest_(settings, method, path, bodyObj, queryObj, reqOpt
 
       var errDetail =
         (parsed && (parsed.message || parsed.error || parsed.msg)) || rawText.slice(0, 280);
+      var errDetailLower = String(errDetail || '').toLowerCase();
+      var isTransientReconnect =
+        (code === 400 &&
+          (errDetailLower.indexOf('must be connected') !== -1 ||
+            errDetailLower.indexOf('not connected') !== -1)) ||
+        code === 502 ||
+        code === 503 ||
+        code === 504;
+      if (isTransientReconnect && attempt === 0 && max429Retries > 0) {
+        try {
+          Utilities.sleep(3500);
+        } catch (rcSleepErr) {}
+        continue;
+      }
       return {
         ok: false,
         error: 'Wapisender HTTP ' + code + ': ' + String(errDetail),
