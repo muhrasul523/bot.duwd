@@ -312,13 +312,35 @@ export function SettingsDeployTab({
         provider,
         rawKey
       );
-      onDashboardUpdate(res.dashboard);
+      // Ikut simpan konfigurasi gateway di form (termasuk Device Key) agar tidak ter-reset saat dashboard dimuat ulang
+      const gatewayPatch: Partial<BotSettings> =
+        provider === 'wapisender'
+          ? {
+              wa_provider: form.wa_provider || 'wapisender',
+              wapisender_base_url: (form.wapisender_base_url || 'https://wapisender.id/api').trim(),
+              ...(form.wapisender_device_key?.trim()
+                ? { wapisender_device_key: form.wapisender_device_key.trim() }
+                : {}),
+            }
+          : {
+              wa_provider: form.wa_provider || 'rechat',
+              mipos_send_endpoint: form.mipos_send_endpoint,
+              mipos_device_id: form.mipos_device_id,
+            };
+      const syncedDashboard = await saveBotSettings(
+        connection.webAppUrl,
+        connection.adminToken,
+        gatewayPatch
+      );
+      onDashboardUpdate(syncedDashboard || res.dashboard);
       if (provider === 'wapisender') setWapiSecretInput('');
       else setRechatSecretInput('');
       onNotify(
         'success',
         `API Key ${provider === 'wapisender' ? 'Wapisender' : 'ReChat / MiPOS'} tersimpan aman`,
-        `Disimpan di Script Properties server (${res.masked}).`
+        provider === 'wapisender' && !form.wapisender_device_key?.trim()
+          ? `Tersimpan (${res.masked}). Jangan lupa isi Device Key Wapisender lalu klik Simpan Pengaturan.`
+          : `Disimpan di Script Properties server (${res.masked}) beserta konfigurasi gateway.`
       );
     } catch (err) {
       onNotify(
@@ -342,20 +364,28 @@ export function SettingsDeployTab({
       onNotify(
         'info',
         'Device Key Wapisender belum diisi',
-        'Isi Device Key (format WAPI-XXXXXX) dari menu Devices di wapisender.id terlebih dahulu.'
+        'Salin Device Key (contoh: V5-WIJQGS atau WAPI-XXXXXX) dari menu Devices di wapisender.id terlebih dahulu.'
       );
       return;
     }
     setCheckingDevice(true);
     try {
+      const baseUrl = (form.wapisender_base_url || 'https://wapisender.id/api').trim();
       const info = await fetchWapisenderDeviceInfo(connection.webAppUrl, connection.adminToken, {
         deviceKey: dk,
-        baseUrl: (form.wapisender_base_url || 'https://wapisender.id/api').trim(),
+        baseUrl,
       });
       setDeviceInfo(info);
+      // Simpan otomatis Device Key yang sudah terverifikasi ke tab Settings
+      const updated = await saveBotSettings(connection.webAppUrl, connection.adminToken, {
+        wa_provider: 'wapisender',
+        wapisender_base_url: baseUrl,
+        wapisender_device_key: dk,
+      });
+      onDashboardUpdate(updated);
       onNotify(
         'success',
-        'Perangkat Wapisender terhubung',
+        'Perangkat Wapisender terhubung & tersimpan',
         `${info.name || info.deviceKey} · ${info.phone || 'Nomor aktif'} (${info.status})`
       );
     } catch (err) {
@@ -890,9 +920,14 @@ export function SettingsDeployTab({
                       type="text"
                       value={form.wapisender_device_key || ''}
                       onChange={(e) => setForm({ ...form, wapisender_device_key: e.target.value })}
-                      placeholder="WAPI-XXXXXX"
+                      placeholder="Contoh: V5-WIJQGS"
                       className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
                     />
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Salin <span className="font-mono">Device Key</span> /{' '}
+                      <span className="font-mono">device_id</span> dari menu Devices di
+                      wapisender.id.
+                    </p>
                   </div>
 
                   <div className="lg:col-span-3 flex items-end">
@@ -1138,6 +1173,8 @@ export function SettingsDeployTab({
                 </div>
               </div>
             )}
+
+            {saveFooter}
           </section>
 
           {/* Card 2: Kualitas Jawaban AI & Hemat Kuota */}
