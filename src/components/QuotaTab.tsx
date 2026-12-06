@@ -24,7 +24,6 @@ interface QuotaTabProps {
   onDashboardUpdate: (data: DashboardPayload) => void;
   onNotify: (kind: 'success' | 'error' | 'info', title: string, message?: string) => void;
   onNavigate: (tab: AppTab) => void;
-  onUseDetectedGroupId: (groupId: string, groupName?: string) => void;
 }
 
 const NOTIFY_MODE_LABELS: Record<string, string> = {
@@ -45,7 +44,6 @@ export function QuotaTab({
   onDashboardUpdate,
   onNotify,
   onNavigate,
-  onUseDetectedGroupId,
 }: QuotaTabProps) {
   const [sendingReport, setSendingReport] = useState(false);
   const [copiedGroupId, setCopiedGroupId] = useState(false);
@@ -608,15 +606,6 @@ export function QuotaTab({
                       <Copy className="w-3.5 h-3.5" />
                     )}
                     Salin ID Grup
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUseDetectedGroupId(lastWebhook.group_id, lastWebhook.group_name)
-                    }
-                    className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
-                  >
-                    Jadikan ID Grup Admin
                   </button>
                 </div>
               )}

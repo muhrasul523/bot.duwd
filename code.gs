@@ -1376,6 +1376,41 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
     }
 
+    // Ubah reaksi pada pesan PENANYA menjadi centang hijau (✅) setelah jawaban berhasil terkirim,
+    // atau hapus reaksi ⏳ bila pengiriman gagal agar tidak menggantung.
+    if (
+      getActiveWaProvider_(settings) === 'wapisender' &&
+      String(settings.wapisender_react_processing || 'true').toLowerCase() !== 'false' &&
+      msg.messageId &&
+      effectiveSenderJid
+    ) {
+      if (sendResult.ok) {
+        try {
+          Utilities.sleep(1200);
+          sendWapisenderReaction_(
+            settings,
+            targetDestination,
+            msg.isGroup,
+            msg.messageId,
+            effectiveSenderJid,
+            '✅'
+          );
+        } catch (doneReactErr) {}
+      } else if (reactionSentAtMs > 0) {
+        try {
+          Utilities.sleep(1000);
+          sendWapisenderReaction_(
+            settings,
+            targetDestination,
+            msg.isGroup,
+            msg.messageId,
+            effectiveSenderJid,
+            ''
+          );
+        } catch (clearReactErr) {}
+      }
+    }
+
     var replySourceTag = aiResult.fromCache
       ? ' · Cache 0-Token'
       : aiResult.isSmallTalk
@@ -2502,6 +2537,11 @@ function sendWapisenderMessage_(settings, target, messageText, isGroup, options)
   var hasOptionalExtras = false;
   if (quoteEnabled && opts.quotedId) {
     payload.quoted_id = String(opts.quotedId).trim();
+    if (opts.quotedParticipant) {
+      var qp = String(opts.quotedParticipant).trim();
+      if (qp.indexOf('@') === -1 && /^\d{8,16}$/.test(qp)) qp += '@s.whatsapp.net';
+      payload.quoted_participant = qp;
+    }
     hasOptionalExtras = true;
   }
   if (opts.tagAll) {
@@ -2552,7 +2592,9 @@ function sendWapisenderMessage_(settings, target, messageText, isGroup, options)
  * Helper lengkap Wapisender Messaging & Utility sesuai wapisender.id/api-docs.
  */
 function sendWapisenderReaction_(settings, target, isGroup, messageId, senderJid, emoji) {
-  if (!messageId || !emoji) return { ok: false, error: 'message_id dan emoji wajib diisi.' };
+  if (!messageId || emoji === undefined || emoji === null) {
+    return { ok: false, error: 'message_id dan emoji wajib diisi.' };
+  }
   var payload = {
     message_id: String(messageId).trim(),
     emoji: String(emoji).trim(),
@@ -2911,64 +2953,177 @@ function loadAdminDirectoryNameMap_(settings) {
   return nameMap;
 }
 
+function formatWapisenderGroupPathJid_(groupJid) {
+  // Pertahankan karakter '@', '.', '-', '_' di JID grup (contoh: 120363190080775702@g.us)
+  // karena route Laravel Wapisender mengharapkan JID asli, bukan %40.
+  return String(groupJid || '')
+    .trim()
+    .replace(/\s+/g, '')
+    .replace(/[^a-zA-Z0-9@._\-]/g, '');
+}
+
+function unwrapWapisenderGroupObject_(rawResp) {
+  var root = rawResp && typeof rawResp === 'object' ? rawResp : {};
+  var candidates = [
+    root.data && root.data.group,
+    root.data && root.data.info,
+    root.data && root.data.data,
+    root.group,
+    root.info,
+    root.data,
+    root,
+  ];
+  for (var i = 0; i < candidates.length; i++) {
+    var obj = candidates[i];
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
+    if (
+      obj.participants ||
+      obj.Participants ||
+      obj.members ||
+      obj.Members ||
+      obj.name ||
+      obj.Name ||
+      obj.subject ||
+      obj.Subject
+    ) {
+      return obj;
+    }
+  }
+  return (root.data && typeof root.data === 'object' ? root.data : root) || {};
+}
+
 function getWapisenderGroupInfo_(ss, settings, groupJid) {
   var cred = getWapisenderCredentials_(settings);
   if (!cred.deviceKey) {
     throw new Error('Device Key Wapisender belum diisi di Pengaturan → Bot & Gateway WA.');
   }
-  var cleanJid = String(groupJid || '').trim();
+  var cleanJid = formatWapisenderGroupPathJid_(groupJid);
   if (!cleanJid) {
     throw new Error('Group JID wajib diisi.');
   }
-  var res = wapisenderApiRequest_(
-    settings,
-    'GET',
-    '/groups/' + encodeURIComponent(cleanJid),
-    null,
-    {}
-  );
+
+  // Kirim path JID mentah sesuai dokumentasi resmi Wapisender: GET /api/groups/120363...@g.us
+  var res = wapisenderApiRequest_(settings, 'GET', '/groups/' + cleanJid, null, {});
   if (!res.ok) {
-    throw new Error(res.error || 'Gagal mengambil detail grup dari Wapisender.');
+    // Fallback terakhir bila server mengharuskan URL-encoded
+    var encRes = wapisenderApiRequest_(
+      settings,
+      'GET',
+      '/groups/' + encodeURIComponent(cleanJid),
+      null,
+      {}
+    );
+    if (encRes.ok) {
+      res = encRes;
+    } else {
+      throw new Error(res.error || 'Gagal mengambil detail grup dari Wapisender.');
+    }
   }
-  var d = (res.data && res.data.data) || res.data || {};
-  var rawParticipants = Array.isArray(d.participants) ? d.participants : [];
+
+  var d = unwrapWapisenderGroupObject_(res.data);
+  var rawPartSource =
+    d.participants ||
+    d.Participants ||
+    d.members ||
+    d.Members ||
+    (res.data && Array.isArray(res.data.participants) ? res.data.participants : null) ||
+    [];
+  var rawParticipants = Array.isArray(rawPartSource)
+    ? rawPartSource
+    : rawPartSource && typeof rawPartSource === 'object'
+    ? Object.keys(rawPartSource).map(function (k) {
+        var val = rawPartSource[k];
+        if (val && typeof val === 'object') {
+          if (!val.jid && !val.JID && !val.id) val.jid = k;
+          return val;
+        }
+        return String(k);
+      })
+    : [];
+
   var activityMap = getGroupActivityMap_(cleanJid);
   var dirNames = loadAdminDirectoryNameMap_(settings);
 
-  var participants = rawParticipants.map(function (p) {
-    var jid = String(typeof p === 'string' ? p : p.jid || p.id || '').trim();
-    var phone = normalizeWaNumber_(stripWaJidDomain_(jid)) || stripWaJidDomain_(jid);
-    var act = activityMap[phone] || null;
-    var isSuperAdmin = Boolean(
-      typeof p === 'object' && (p.super_admin === true || p.admin === 'superadmin')
-    );
-    var isAdmin = Boolean(
-      isSuperAdmin ||
-        (typeof p === 'object' &&
-          (p.admin === true || p.admin === 'admin' || p.is_admin === true))
-    );
-    var resolvedName =
-      (typeof p === 'object' && (p.name || p.push_name || p.notify)) ||
-      dirNames[phone] ||
-      (act && act.name) ||
-      '';
-    return {
-      jid: jid,
-      phone: phone,
-      name: String(resolvedName || '').trim(),
-      isAdmin: isAdmin,
-      isSuperAdmin: isSuperAdmin,
-      role: isSuperAdmin ? 'super_admin' : isAdmin ? 'admin' : 'member',
-      messageCount: act ? Number(act.count) || 0 : 0,
-      lastActiveWita: act ? String(act.lastWita || '') : '',
-    };
-  });
+  var participants = rawParticipants
+    .map(function (p) {
+      var isObj = p && typeof p === 'object';
+      var jid = String(
+        !isObj
+          ? p
+          : p.jid || p.JID || p.id || p.ID || p.participant || p.Participant || p.LID || p.lid || ''
+      ).trim();
+      var phoneCandidate = String(
+        !isObj
+          ? p
+          : p.PhoneNumber ||
+              p.phone_number ||
+              p.phoneNumber ||
+              p.phone ||
+              p.Phone ||
+              p.number ||
+              p.Number ||
+              p.pn ||
+              p.PN ||
+              jid
+      ).trim();
+      var strippedPhone = stripWaJidDomain_(phoneCandidate) || stripWaJidDomain_(jid);
+      var phone = normalizeWaNumber_(strippedPhone) || strippedPhone;
+      var act = activityMap[phone] || null;
+
+      var roleRaw = isObj ? String(p.role || p.Role || p.admin || p.Admin || '').toLowerCase() : '';
+      var isSuperAdmin = Boolean(
+        isObj &&
+          (p.super_admin === true ||
+            p.SuperAdmin === true ||
+            p.IsSuperAdmin === true ||
+            p.is_super_admin === true ||
+            roleRaw === 'superadmin' ||
+            roleRaw === 'super_admin' ||
+            roleRaw === 'creator' ||
+            roleRaw === 'owner')
+      );
+      var isAdmin = Boolean(
+        isSuperAdmin ||
+          (isObj &&
+            (p.admin === true ||
+              p.Admin === true ||
+              p.IsAdmin === true ||
+              p.is_admin === true ||
+              roleRaw === 'admin'))
+      );
+      var resolvedName =
+        (isObj &&
+          (p.name ||
+            p.Name ||
+            p.DisplayName ||
+            p.display_name ||
+            p.push_name ||
+            p.PushName ||
+            p.notify ||
+            p.Notify)) ||
+        dirNames[phone] ||
+        (act && act.name) ||
+        '';
+      return {
+        jid: jid || (phone ? phone + '@s.whatsapp.net' : ''),
+        phone: phone,
+        name: String(resolvedName || '').trim(),
+        isAdmin: isAdmin,
+        isSuperAdmin: isSuperAdmin,
+        role: isSuperAdmin ? 'super_admin' : isAdmin ? 'admin' : 'member',
+        messageCount: act ? Number(act.count) || 0 : 0,
+        lastActiveWita: act ? String(act.lastWita || '') : '',
+      };
+    })
+    .filter(function (item) {
+      return Boolean(item.jid || item.phone);
+    });
 
   return {
-    jid: String(d.jid || cleanJid),
-    name: String(d.name || d.subject || cleanJid),
-    topic: String(d.topic || d.description || ''),
-    owner: String(d.owner || ''),
+    jid: String(d.jid || d.JID || d.id || d.ID || cleanJid),
+    name: String(d.name || d.Name || d.subject || d.Subject || d.group_name || d.title || cleanJid),
+    topic: String(d.topic || d.Topic || d.description || d.Description || ''),
+    owner: String(d.owner || d.Owner || d.OwnerJID || d.owner_jid || ''),
     participantsCount: participants.length,
     participants: participants,
   };
@@ -3013,7 +3168,7 @@ function updateWapisenderGroupParticipants_(settings, groupJid, actionType, part
   if (!cred.deviceKey) {
     throw new Error('Device Key Wapisender belum diisi di Pengaturan → Bot & Gateway WA.');
   }
-  var cleanJid = String(groupJid || '').trim();
+  var cleanJid = formatWapisenderGroupPathJid_(groupJid);
   var act = String(actionType || '').trim().toLowerCase();
   if (!cleanJid || ['add', 'remove', 'promote', 'demote'].indexOf(act) === -1) {
     throw new Error('Parameter grup atau aksi peserta (add/remove/promote/demote) tidak valid.');
@@ -3031,7 +3186,7 @@ function updateWapisenderGroupParticipants_(settings, groupJid, actionType, part
   var res = wapisenderApiRequest_(
     settings,
     'POST',
-    '/groups/' + encodeURIComponent(cleanJid) + '/participants',
+    '/groups/' + cleanJid + '/participants',
     {
       device_key: cred.deviceKey,
       action: act,
@@ -3055,11 +3210,11 @@ function getWapisenderGroupJoinRequests_(settings, groupJid) {
   if (!cred.deviceKey) {
     throw new Error('Device Key Wapisender belum diisi di Pengaturan → Bot & Gateway WA.');
   }
-  var cleanJid = String(groupJid || '').trim();
+  var cleanJid = formatWapisenderGroupPathJid_(groupJid);
   var res = wapisenderApiRequest_(
     settings,
     'GET',
-    '/groups/' + encodeURIComponent(cleanJid) + '/join-requests',
+    '/groups/' + cleanJid + '/join-requests',
     null,
     {}
   );
@@ -3068,7 +3223,7 @@ function getWapisenderGroupJoinRequests_(settings, groupJid) {
   }
   var raw = (res.data && res.data.data) || [];
   return (Array.isArray(raw) ? raw : []).map(function (item) {
-    var jid = String(item.jid || item.id || '').trim();
+    var jid = String(item.jid || item.JID || item.id || '').trim();
     return {
       jid: jid,
       phone: normalizeWaNumber_(stripWaJidDomain_(jid)) || stripWaJidDomain_(jid),
@@ -3082,7 +3237,7 @@ function updateWapisenderGroupJoinRequests_(settings, groupJid, actionType, part
   if (!cred.deviceKey) {
     throw new Error('Device Key Wapisender belum diisi di Pengaturan → Bot & Gateway WA.');
   }
-  var cleanJid = String(groupJid || '').trim();
+  var cleanJid = formatWapisenderGroupPathJid_(groupJid);
   var act = String(actionType || '').trim().toLowerCase();
   if (!cleanJid || ['approve', 'reject'].indexOf(act) === -1) {
     throw new Error('Aksi join request harus approve atau reject.');
@@ -3098,7 +3253,7 @@ function updateWapisenderGroupJoinRequests_(settings, groupJid, actionType, part
   var res = wapisenderApiRequest_(
     settings,
     'POST',
-    '/groups/' + encodeURIComponent(cleanJid) + '/join-requests',
+    '/groups/' + cleanJid + '/join-requests',
     {
       device_key: cred.deviceKey,
       action: act,

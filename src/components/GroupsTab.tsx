@@ -51,6 +51,40 @@ import {
   type ParsedChatExportResult,
 } from '../utils/waExcelTools';
 
+interface CreatedGroupHistoryItem {
+  id: string;
+  name: string;
+  jid: string;
+  startedAt: string;
+  status: 'running' | 'completed' | 'stopped' | 'error';
+  totalTargets: number;
+  addedCount: number;
+  failedCount: number;
+  statusNote: string;
+}
+
+const CREATED_GROUPS_HISTORY_KEY = 'duwd_created_groups_history_v1';
+
+function loadCreatedGroupsHistory(): CreatedGroupHistoryItem[] {
+  try {
+    const raw = window.localStorage.getItem(CREATED_GROUPS_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.slice(0, 30);
+  } catch {
+    return [];
+  }
+}
+
+function saveCreatedGroupsHistory(items: CreatedGroupHistoryItem[]) {
+  try {
+    window.localStorage.setItem(CREATED_GROUPS_HISTORY_KEY, JSON.stringify(items.slice(0, 30)));
+  } catch {
+    // Abaikan jika storage penuh
+  }
+}
+
 interface GroupsTabProps {
   connection: ConnectionConfig;
   savedAdminGroupId?: string;
@@ -58,7 +92,9 @@ interface GroupsTabProps {
   prefillCreateCandidates?: PhoneCandidate[] | null;
   onClearPrefillCreateCandidates?: () => void;
   onSendParticipantsToValidator: (candidates: PhoneCandidate[]) => void;
-  onUseAsAdminGroup: (groupId: string, groupName?: string) => void;
+  onBackgroundJobChange?: (
+    job: { running: boolean; groupName: string; progressText: string } | null
+  ) => void;
   onNavigate: (tab: AppTab) => void;
   onNotify: (kind: 'success' | 'error' | 'info', title: string, message?: string) => void;
 }
@@ -83,11 +119,14 @@ export function GroupsTab({
   prefillCreateCandidates,
   onClearPrefillCreateCandidates,
   onSendParticipantsToValidator,
-  onUseAsAdminGroup,
+  onBackgroundJobChange,
   onNavigate,
   onNotify,
 }: GroupsTabProps) {
   const [viewMode, setViewMode] = useState<GroupViewMode>('list');
+  const [createdHistory, setCreatedHistory] = useState<CreatedGroupHistoryItem[]>(() =>
+    loadCreatedGroupsHistory()
+  );
 
   // --- List & Detail State ---
   const [groups, setGroups] = useState<WapisenderGroupItem[]>([]);
@@ -233,7 +272,15 @@ export function GroupsTab({
         connection.adminToken,
         jid
       );
-      setGroupDetail(detail);
+      const listMatch = groups.find((g) => g.jid === jid);
+      const resolvedName =
+        detail.name && detail.name !== detail.jid
+          ? detail.name
+          : listMatch?.name || detail.name || jid;
+      setGroupDetail({
+        ...detail,
+        name: resolvedName,
+      });
     } catch (err) {
       setGroupDetail(null);
       onNotify(
@@ -525,6 +572,51 @@ export function GroupsTab({
     stopCreateRef.current = false;
     setCreatingGroup(true);
     setCreatedGroupJid('');
+    const jobId = `grp-job-${Date.now()}`;
+    const startedAt = new Date().toLocaleString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+
+    const upsertHistory = (patch: Partial<CreatedGroupHistoryItem>) => {
+      setCreatedHistory((prev) => {
+        const exists = prev.some((item) => item.id === jobId);
+        const next = exists
+          ? prev.map((item) => (item.id === jobId ? { ...item, ...patch } : item))
+          : [
+              {
+                id: jobId,
+                name: cleanName,
+                jid: '',
+                startedAt,
+                status: 'running' as const,
+                totalTargets: list.length,
+                addedCount: 0,
+                failedCount: 0,
+                statusNote: 'Memulai proses pembuatan grup...',
+                ...patch,
+              },
+              ...prev,
+            ];
+        saveCreatedGroupsHistory(next);
+        return next;
+      });
+    };
+
+    const updateBgStatus = (progressText: string) => {
+      onBackgroundJobChange?.({ running: true, groupName: cleanName, progressText });
+    };
+
+    upsertHistory({
+      status: 'running',
+      totalTargets: list.length,
+      statusNote: 'Menyiapkan daftar peserta...',
+    });
+    updateBgStatus(`Menyiapkan ${list.length} peserta...`);
+
     const logs: string[] = [];
     const pushLog = (msg: string) => {
       const ts = new Date().toLocaleTimeString('id-ID', { hour12: false });
@@ -532,12 +624,17 @@ export function GroupsTab({
       setCreateLogs([...logs]);
     };
 
+    let addedSoFar = 0;
+    let failedSoFar = 0;
+
     try {
       let targetPhones = list.map((c) => c.normalizedPhone);
 
       // Langkah 1 (Opsional): Validasi nomor WA aktif terlebih dahulu agar aman & hemat
       if (preValidateActive) {
         pushLog(`Memvalidasi ${targetPhones.length} nomor WA aktif sebelum membuat grup...`);
+        upsertHistory({ statusNote: `Memvalidasi ${targetPhones.length} nomor WA aktif...` });
+        updateBgStatus(`Memvalidasi ${targetPhones.length} nomor WA aktif...`);
         const validPhones: string[] = [];
         for (let i = 0; i < targetPhones.length; i += 25) {
           if (stopCreateRef.current) break;
@@ -556,6 +653,7 @@ export function GroupsTab({
           `Hasil validasi: ${validPhones.length} nomor aktif${skipped > 0 ? `, ${skipped} nomor tidak aktif dilewati` : ''}.`
         );
         targetPhones = validPhones;
+        upsertHistory({ totalTargets: targetPhones.length });
         if (targetPhones.length === 0) {
           throw new Error('Tidak ada satu pun nomor WA aktif dari daftar peserta.');
         }
@@ -563,6 +661,7 @@ export function GroupsTab({
 
       if (stopCreateRef.current) {
         pushLog('Proses dihentikan oleh admin.');
+        upsertHistory({ status: 'stopped', statusNote: 'Dihentikan sebelum grup dibuat.' });
         return;
       }
 
@@ -572,6 +671,8 @@ export function GroupsTab({
       const remaining = targetPhones.slice(initSize);
 
       pushLog(`Membuat grup "${cleanName}" dengan ${initialBatch.length} peserta awal...`);
+      upsertHistory({ statusNote: `Membuat grup (${initialBatch.length} peserta awal)...` });
+      updateBgStatus(`Membuat grup dengan ${initialBatch.length} peserta awal...`);
       const created = await createWapisenderGroup(
         connection.webAppUrl,
         connection.adminToken,
@@ -579,7 +680,15 @@ export function GroupsTab({
         initialBatch
       );
       let newJid = created.jid;
+      addedSoFar = initialBatch.length;
       setCreatedGroupJid(newJid);
+      upsertHistory({
+        jid: newJid,
+        addedCount: addedSoFar,
+        statusNote: remaining.length > 0
+          ? `Grup dibuat (${addedSoFar}/${targetPhones.length} peserta), menyiapkan sisa peserta...`
+          : `Grup selesai dibuat (${addedSoFar} peserta).`,
+      });
       pushLog(
         `Grup "${cleanName}" berhasil diproses${newJid ? ` (ID: ${newJid})` : ''}. ${created.message}`
       );
@@ -588,9 +697,10 @@ export function GroupsTab({
       // tunggu bertahap (maks 2x10 detik) lalu cari JID grup baru tersebut secara otomatis agar batch lanjutan bisa berjalan.
       if (remaining.length > 0 && !newJid && !stopCreateRef.current) {
         for (let pollAttempt = 1; pollAttempt <= 2 && !newJid && !stopCreateRef.current; pollAttempt++) {
-          pushLog(
-            `Menunggu 10 detik (percobaan ${pollAttempt}/2) agar antrean pembuatan grup selesai lalu mencari Group JID otomatis...`
-          );
+          const pollMsg = `Menunggu 10 detik (percobaan ${pollAttempt}/2) untuk mengambil Group JID otomatis...`;
+          pushLog(pollMsg);
+          upsertHistory({ statusNote: pollMsg });
+          updateBgStatus(pollMsg);
           await sleepMs(10000);
           if (stopCreateRef.current) break;
           const latestGroups = await handleFetchGroups(true);
@@ -600,6 +710,7 @@ export function GroupsTab({
           if (matched && matched.jid) {
             newJid = matched.jid;
             setCreatedGroupJid(newJid);
+            upsertHistory({ jid: newJid });
             pushLog(`Group JID ditemukan otomatis: ${newJid}. Melanjutkan penambahan sisa peserta...`);
           }
         }
@@ -615,15 +726,19 @@ export function GroupsTab({
             break;
           }
           const waitMs = randomBetween(delayMinSec, delayMaxSec);
+          const waitNote = `Jeda aman ${Math.round(waitMs / 1000)} dtk (${addedSoFar}/${targetPhones.length} peserta)...`;
           pushLog(
             `Jeda aman anti-ban ${Math.round(waitMs / 1000)} detik sebelum batch tambahan berikutnya...`
           );
+          upsertHistory({ statusNote: waitNote });
+          updateBgStatus(waitNote);
           await sleepMs(waitMs);
           if (stopCreateRef.current) break;
 
           const chunk = remaining.slice(i, i + safeBatch);
           const batchNo = Math.floor(i / safeBatch) + 1;
           pushLog(`Menambahkan batch #${batchNo} (${chunk.length} peserta)...`);
+          updateBgStatus(`Menambahkan batch #${batchNo} (${addedSoFar}/${targetPhones.length})...`);
           try {
             await updateWapisenderGroupParticipants(
               connection.webAppUrl,
@@ -632,8 +747,15 @@ export function GroupsTab({
               'add',
               chunk
             );
+            addedSoFar += chunk.length;
+            upsertHistory({
+              addedCount: addedSoFar,
+              statusNote: `Batch #${batchNo} terkirim (${addedSoFar}/${targetPhones.length} peserta).`,
+            });
             pushLog(`Batch #${batchNo} berhasil diantrekan (${chunk.length} peserta).`);
           } catch (batchErr) {
+            failedSoFar += chunk.length;
+            upsertHistory({ failedCount: failedSoFar });
             pushLog(
               `Batch #${batchNo} gagal: ${batchErr instanceof Error ? batchErr.message : String(batchErr)}`
             );
@@ -676,14 +798,41 @@ export function GroupsTab({
         );
       }
 
+      if (stopCreateRef.current) {
+        upsertHistory({
+          status: 'stopped',
+          addedCount: addedSoFar,
+          failedCount: failedSoFar,
+          statusNote: `Dihentikan oleh admin (${addedSoFar}/${targetPhones.length} peserta).`,
+        });
+      } else {
+        upsertHistory({
+          status: 'completed',
+          jid: newJid,
+          addedCount: addedSoFar,
+          failedCount: failedSoFar,
+          statusNote:
+            remaining.length > 0 && !newJid
+              ? `Grup diantrekan (${addedSoFar} peserta awal). Tambahkan sisa ${remaining.length} peserta via Daftar Grup.`
+              : `Selesai (${addedSoFar}/${targetPhones.length} peserta${failedSoFar > 0 ? `, ${failedSoFar} gagal` : ''}).`,
+        });
+      }
+
       onNotify('success', `Pembuatan grup "${cleanName}" selesai diproses`);
       void handleFetchGroups(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       pushLog(`ERROR: ${msg}`);
+      upsertHistory({
+        status: 'error',
+        addedCount: addedSoFar,
+        failedCount: failedSoFar,
+        statusNote: msg,
+      });
       onNotify('error', 'Pembuatan grup gagal', msg);
     } finally {
       setCreatingGroup(false);
+      onBackgroundJobChange?.(null);
     }
   }
 
@@ -1070,13 +1219,6 @@ export function GroupsTab({
                         <Copy className="w-3.5 h-3.5" />
                       )}
                       Salin Semua Nomor
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onUseAsAdminGroup(groupDetail.jid, groupDetail.name)}
-                      className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                    >
-                      Jadikan Grup Admin Bot
                     </button>
                   </div>
                 </div>
@@ -1747,7 +1889,7 @@ export function GroupsTab({
             <section className="ios-surface rounded-3xl p-6 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="font-display text-sm font-bold text-slate-900">
-                  Progres Pembuatan Grup
+                  Progres Pembuatan Grup {creatingGroup ? '(Berjalan — aman pindah tab)' : ''}
                 </h3>
                 {createdGroupJid && (
                   <button
@@ -1765,6 +1907,101 @@ export function GroupsTab({
               <div className="rounded-2xl bg-slate-950 text-slate-100 p-4 font-mono text-xs space-y-1 max-h-60 overflow-y-auto">
                 {createLogs.map((line, i) => (
                   <p key={i}>{line}</p>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Persistent Created Groups History (always visible during & after creation) */}
+          {createdHistory.length > 0 && (
+            <section className="ios-surface rounded-3xl p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-base font-bold text-slate-900">
+                    Riwayat Grup yang Dibuat ({createdHistory.length})
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Tetap tampil dan terus berjalan di latar meskipun Anda berpindah ke tab lain.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const onlyRunning = createdHistory.filter((h) => h.status === 'running');
+                    setCreatedHistory(onlyRunning);
+                    saveCreatedGroupsHistory(onlyRunning);
+                  }}
+                  className="text-xs font-medium text-slate-500 hover:text-rose-700 cursor-pointer"
+                >
+                  Bersihkan Riwayat Selesai
+                </button>
+              </div>
+
+              <div className="divide-y divide-slate-200/75 rounded-2xl border border-slate-200/80 bg-white/95 overflow-hidden">
+                {createdHistory.map((item) => (
+                  <div
+                    key={item.id}
+                    className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-semibold text-slate-900 truncate">{item.name}</p>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                            item.status === 'running'
+                              ? 'bg-[#0071E3]/10 text-[#0071E3]'
+                              : item.status === 'completed'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : item.status === 'stopped'
+                              ? 'bg-amber-50 text-amber-800'
+                              : 'bg-rose-50 text-rose-700'
+                          }`}
+                        >
+                          {item.status === 'running' && (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          )}
+                          {item.status === 'running'
+                            ? 'Berjalan'
+                            : item.status === 'completed'
+                            ? 'Selesai'
+                            : item.status === 'stopped'
+                            ? 'Dihentikan'
+                            : 'Gagal'}
+                        </span>
+                        <span className="text-[11px] text-slate-400 tabular-nums">
+                          {item.startedAt}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600">{item.statusNote}</p>
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 tabular-nums">
+                        <span>
+                          Peserta diproses:{' '}
+                          <strong className="text-slate-800">
+                            {item.addedCount}/{item.totalTargets}
+                          </strong>
+                        </span>
+                        {item.failedCount > 0 && (
+                          <span className="text-rose-700">Gagal: {item.failedCount}</span>
+                        )}
+                        {item.jid && (
+                          <span className="font-mono text-slate-500 truncate">{item.jid}</span>
+                        )}
+                      </div>
+                    </div>
+
+                    {item.jid && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setViewMode('list');
+                          void handleSelectGroup(item.jid);
+                        }}
+                        className="inline-flex items-center justify-center min-h-[34px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap self-start sm:self-center cursor-pointer"
+                      >
+                        Lihat Peserta
+                      </button>
+                    )}
+                  </div>
                 ))}
               </div>
             </section>

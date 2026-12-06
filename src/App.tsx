@@ -60,15 +60,17 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
   const [quickToken, setQuickToken] = useState('');
-  const [prefillAdminGroup, setPrefillAdminGroup] = useState<{ id: string; name?: string } | null>(
-    null
-  );
   const [prefillValidatorCandidates, setPrefillValidatorCandidates] = useState<
     PhoneCandidate[] | null
   >(null);
   const [prefillCreateGroupCandidates, setPrefillCreateGroupCandidates] = useState<
     PhoneCandidate[] | null
   >(null);
+  const [backgroundGroupJob, setBackgroundGroupJob] = useState<{
+    running: boolean;
+    groupName: string;
+    progressText: string;
+  } | null>(null);
 
   useEffect(() => {
     const cached = loadSavedFavicon();
@@ -172,15 +174,6 @@ export default function App() {
     [connection.webAppUrl, handleConnect, quickToken]
   );
 
-  const handleUseDetectedGroupId = useCallback((groupId: string, groupName?: string) => {
-    setPrefillAdminGroup({ id: groupId, name: groupName });
-    setActiveTab('settings');
-  }, []);
-
-  const handleClearPrefillAdminGroup = useCallback(() => {
-    setPrefillAdminGroup(null);
-  }, []);
-
   const handleSendParticipantsToValidator = useCallback((candidates: PhoneCandidate[]) => {
     setPrefillValidatorCandidates(candidates);
     setActiveTab('validator');
@@ -262,6 +255,28 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 pb-24 md:pb-12">
+        {/* Live Background Group Creation Banner: tetap berjalan saat berpindah tab */}
+        {backgroundGroupJob?.running && activeTab !== 'groups' && (
+          <div className="mb-5 ios-surface rounded-2xl px-4 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border border-[#0071E3]/25 bg-[#0071E3]/[0.04]">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="h-2.5 w-2.5 rounded-full bg-[#0071E3] animate-pulse shrink-0" />
+              <p className="text-xs sm:text-sm text-slate-800 truncate">
+                <strong className="font-semibold text-slate-900">
+                  Proses Grup &ldquo;{backgroundGroupJob.groupName}&rdquo; berjalan di latar:
+                </strong>{' '}
+                {backgroundGroupJob.progressText}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('groups')}
+              className="inline-flex items-center justify-center min-h-[34px] px-3.5 py-1.5 rounded-xl bg-[#0071E3] text-white text-xs font-semibold hover:bg-[#0062C4] whitespace-nowrap self-start sm:self-auto cursor-pointer"
+            >
+              Lihat Progres
+            </button>
+          </div>
+        )}
+
         {/* Quick-Reconnect Bar: muncul bila URL GAS tersimpan & sesi terkunci setelah refresh */}
         {!connection.connected && connection.webAppUrl && activeTab !== 'settings' && (
           <form
@@ -342,7 +357,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'groups' && (
+        <div className={activeTab === 'groups' ? 'block' : 'hidden'}>
           <GroupsTab
             connection={connection}
             savedAdminGroupId={dashboard?.settings.admin_group_id}
@@ -350,11 +365,11 @@ export default function App() {
             prefillCreateCandidates={prefillCreateGroupCandidates}
             onClearPrefillCreateCandidates={handleClearPrefillCreateGroup}
             onSendParticipantsToValidator={handleSendParticipantsToValidator}
-            onUseAsAdminGroup={handleUseDetectedGroupId}
+            onBackgroundJobChange={setBackgroundGroupJob}
             onNavigate={setActiveTab}
             onNotify={notify}
           />
-        )}
+        </div>
 
         {activeTab === 'validator' && (
           <NumberValidatorTab
@@ -377,7 +392,6 @@ export default function App() {
             onDashboardUpdate={setDashboard}
             onNotify={notify}
             onNavigate={setActiveTab}
-            onUseDetectedGroupId={handleUseDetectedGroupId}
           />
         )}
 
@@ -399,8 +413,8 @@ export default function App() {
             dashboard={dashboard}
             connecting={loading}
             loading={loading}
-            prefillAdminGroup={prefillAdminGroup}
-            onClearPrefillAdminGroup={handleClearPrefillAdminGroup}
+            prefillAdminGroup={null}
+            onClearPrefillAdminGroup={() => {}}
             onConnect={handleConnect}
             onDisconnect={handleDisconnect}
             onRefresh={handleRefresh}
