@@ -428,17 +428,18 @@ export function QuotaTab({
               </div>
             </section>
 
-            {/* Last MiPOS Webhook Diagnostic Card */}
+            {/* Last WhatsApp Webhook Diagnostic Card */}
             <section className="ios-surface rounded-3xl p-6 sm:p-7 flex flex-col justify-between gap-4">
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <h2 className="font-display text-lg font-bold text-slate-900">
-                      Diagnostik Webhook WhatsApp (MiPOS) Terakhir
+                      Diagnostik Webhook WhatsApp (
+                      {dashboard?.gatewayStatus?.activeProviderLabel || 'Wapisender'}) Terakhir
                     </h2>
                     <p className="text-xs text-slate-500 mt-0.5">
                       Memeriksa apakah pesan WA masuk mencapai Google Apps Script dan apakah balasan
-                      MiPOS berhasil terkirim.
+                      melalui gateway aktif berhasil terkirim.
                     </p>
                   </div>
                   <Webhook className="w-5 h-5 text-[#0071E3] shrink-0 mt-0.5" />
@@ -448,13 +449,13 @@ export function QuotaTab({
                   <div className="pt-2 space-y-2 text-xs sm:text-sm text-slate-600 leading-relaxed">
                     <p className="font-semibold text-amber-800 flex items-center gap-1.5">
                       <AlertTriangle className="w-4 h-4 shrink-0" />
-                      Belum ada satu pun webhook masuk dari MiPOS.
+                      Belum ada satu pun webhook masuk dari gateway WhatsApp.
                     </p>
                     <p>
                       Bila pengiriman kuota ke grup berhasil tetapi{' '}
                       <span className="font-mono font-semibold text-slate-800">duwd-tanya</span>{' '}
-                      tidak merespons (umum terjadi setelah nomor di-unban / scan QR ulang), artinya
-                      server MiPOS belum memanggil URL Webhook berikut pada sesi device aktif Anda:
+                      tidak merespons, pastikan URL Webhook pada pengaturan perangkat Wapisender /
+                      ReChat sudah diisi dengan alamat berikut:
                     </p>
                     <p className="font-mono text-xs text-slate-800 break-all bg-slate-100/80 rounded-xl px-3 py-2">
                       {connection.webAppUrl
@@ -523,7 +524,7 @@ export function QuotaTab({
                         {lastWebhook.send_error && (
                           <div className="py-2 flex items-start justify-between gap-4">
                             <dt className="text-rose-700 font-semibold shrink-0">
-                              Error Kirim MiPOS
+                              Error Kirim Gateway
                             </dt>
                             <dd className="font-mono text-rose-700 text-right break-all">
                               {lastWebhook.send_error}
@@ -532,7 +533,7 @@ export function QuotaTab({
                         )}
                         {lastWebhook.payload_keys && (
                           <div className="py-2 flex items-start justify-between gap-4">
-                            <dt className="text-slate-500 shrink-0">Field JSON MiPOS</dt>
+                            <dt className="text-slate-500 shrink-0">Field JSON Webhook</dt>
                             <dd className="font-mono text-[11px] text-slate-500 text-right break-all">
                               {lastWebhook.payload_keys}
                             </dd>

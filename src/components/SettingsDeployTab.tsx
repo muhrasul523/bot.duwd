@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   Bell,
   Bot,
   Check,
@@ -7,6 +8,7 @@ import {
   Copy,
   Database,
   Download,
+  Eraser,
   FolderOpen,
   ImagePlus,
   KeyRound,
@@ -17,6 +19,7 @@ import {
   Save,
   Send,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Users,
 } from 'lucide-react';
@@ -29,15 +32,25 @@ import {
 } from '../data/sheetsSchema';
 import {
   applyDocumentFavicon,
+  clearBotAnswerCache,
   extractDriveIdFromInput,
+  fetchWapisenderDeviceInfo,
+  fetchWapisenderGroups,
   initSpreadsheetStructure,
   loadSavedFavicon,
   rasterizeImageToFaviconPng,
   saveBotSettings,
   saveFaviconLocally,
+  saveGatewayApiSecret,
   sendTestAdminGroupMessage,
 } from '../services/gasApi';
-import type { BotSettings, ConnectionConfig, DashboardPayload } from '../types';
+import type {
+  BotSettings,
+  ConnectionConfig,
+  DashboardPayload,
+  WapisenderDeviceInfo,
+  WapisenderGroupItem,
+} from '../types';
 
 interface SettingsDeployTabProps {
   connection: ConnectionConfig;
@@ -71,6 +84,17 @@ const EMPTY_SETTINGS: BotSettings = {
     'Mohon maaf, informasi yang Anda tanyakan tidak ditemukan dalam dokumen resmi DUWD yang aktif saat ini.',
   max_context_chunks: '18',
   bot_active: 'true',
+  wa_provider: 'wapisender',
+  wapisender_base_url: 'https://wapisender.id/api',
+  wapisender_device_key: '',
+  wapisender_simulate_typing: 'true',
+  wapisender_quote_reply: 'true',
+  wapisender_priority_roles: 'super_admin,admin',
+  wapisender_react_processing: 'true',
+  wapisender_processing_emoji: '⏳',
+  answer_cache_enabled: 'true',
+  followup_memory_enabled: 'true',
+  smalltalk_enabled: 'true',
   mipos_send_endpoint: 'https://wa.mipos.id/api/send-message',
   mipos_device_id: '',
   system_instruction_extra: '',
@@ -129,6 +153,17 @@ export function SettingsDeployTab({
   const [savingSettings, setSavingSettings] = useState(false);
   const [initializingSheets, setInitializingSheets] = useState(false);
   const [testingAdminGroup, setTestingAdminGroup] = useState(false);
+
+  const [wapiSecretInput, setWapiSecretInput] = useState('');
+  const [savingWapiSecret, setSavingWapiSecret] = useState(false);
+  const [rechatSecretInput, setRechatSecretInput] = useState('');
+  const [savingRechatSecret, setSavingRechatSecret] = useState(false);
+  const [checkingDevice, setCheckingDevice] = useState(false);
+  const [deviceInfo, setDeviceInfo] = useState<WapisenderDeviceInfo | null>(null);
+  const [loadingGroups, setLoadingGroups] = useState(false);
+  const [wapiGroups, setWapiGroups] = useState<WapisenderGroupItem[]>([]);
+  const [showGroupPicker, setShowGroupPicker] = useState(false);
+  const [clearingCache, setClearingCache] = useState(false);
 
   const [copiedCode, setCopiedCode] = useState(false);
   const [completedSteps, setCompletedSteps] = useState<Record<number, boolean>>({});
@@ -253,6 +288,137 @@ export function SettingsDeployTab({
     }
   }
 
+  async function handleSaveGatewaySecret(provider: 'wapisender' | 'rechat') {
+    if (!connection.connected) {
+      onNotify('info', 'Hubungkan portal terlebih dahulu');
+      return;
+    }
+    const rawKey = (provider === 'wapisender' ? wapiSecretInput : rechatSecretInput).trim();
+    if (rawKey.length < 8) {
+      onNotify(
+        'info',
+        'API Key belum lengkap',
+        'Tempelkan API Key lengkap dari dashboard penyedia gateway.'
+      );
+      return;
+    }
+    if (provider === 'wapisender') setSavingWapiSecret(true);
+    else setSavingRechatSecret(true);
+
+    try {
+      const res = await saveGatewayApiSecret(
+        connection.webAppUrl,
+        connection.adminToken,
+        provider,
+        rawKey
+      );
+      onDashboardUpdate(res.dashboard);
+      if (provider === 'wapisender') setWapiSecretInput('');
+      else setRechatSecretInput('');
+      onNotify(
+        'success',
+        `API Key ${provider === 'wapisender' ? 'Wapisender' : 'ReChat / MiPOS'} tersimpan aman`,
+        `Disimpan di Script Properties server (${res.masked}).`
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        'Gagal menyimpan API Key gateway',
+        err instanceof Error ? err.message : ''
+      );
+    } finally {
+      if (provider === 'wapisender') setSavingWapiSecret(false);
+      else setSavingRechatSecret(false);
+    }
+  }
+
+  async function handleCheckWapisenderDevice() {
+    if (!connection.connected) {
+      onNotify('info', 'Hubungkan portal terlebih dahulu');
+      return;
+    }
+    const dk = (form.wapisender_device_key || '').trim();
+    if (!dk) {
+      onNotify(
+        'info',
+        'Device Key Wapisender belum diisi',
+        'Isi Device Key (format WAPI-XXXXXX) dari menu Devices di wapisender.id terlebih dahulu.'
+      );
+      return;
+    }
+    setCheckingDevice(true);
+    try {
+      const info = await fetchWapisenderDeviceInfo(connection.webAppUrl, connection.adminToken, {
+        deviceKey: dk,
+        baseUrl: (form.wapisender_base_url || 'https://wapisender.id/api').trim(),
+      });
+      setDeviceInfo(info);
+      onNotify(
+        'success',
+        'Perangkat Wapisender terhubung',
+        `${info.name || info.deviceKey} · ${info.phone || 'Nomor aktif'} (${info.status})`
+      );
+    } catch (err) {
+      setDeviceInfo(null);
+      onNotify(
+        'error',
+        'Gagal memeriksa perangkat Wapisender',
+        err instanceof Error ? err.message : ''
+      );
+    } finally {
+      setCheckingDevice(false);
+    }
+  }
+
+  async function handleLoadWapisenderGroups() {
+    if (!connection.connected) {
+      onNotify('info', 'Hubungkan portal terlebih dahulu');
+      return;
+    }
+    setLoadingGroups(true);
+    try {
+      const res = await fetchWapisenderGroups(connection.webAppUrl, connection.adminToken, {
+        deviceKey: (form.wapisender_device_key || '').trim() || undefined,
+        baseUrl: (form.wapisender_base_url || 'https://wapisender.id/api').trim(),
+      });
+      setWapiGroups(res.groups);
+      setShowGroupPicker(true);
+      onNotify(
+        'success',
+        `${res.total} grup WhatsApp ditemukan`,
+        'Klik salah satu grup di bawah untuk mengisi Nama & ID Grup Admin secara otomatis.'
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        'Gagal mengambil daftar grup Wapisender',
+        err instanceof Error ? err.message : ''
+      );
+    } finally {
+      setLoadingGroups(false);
+    }
+  }
+
+  async function handleClearAnswerCache() {
+    if (!connection.connected) {
+      onNotify('info', 'Hubungkan portal terlebih dahulu');
+      return;
+    }
+    setClearingCache(true);
+    try {
+      await clearBotAnswerCache(connection.webAppUrl, connection.adminToken);
+      onNotify(
+        'success',
+        'Cache jawaban dibersihkan',
+        'Pertanyaan berikutnya akan dibaca ulang langsung dari dokumen terbaru.'
+      );
+    } catch (err) {
+      onNotify('error', 'Gagal membersihkan cache', err instanceof Error ? err.message : '');
+    } finally {
+      setClearingCache(false);
+    }
+  }
+
   async function handleTestAdminGroup() {
     if (!connection.connected) {
       onNotify('info', 'Hubungkan portal terlebih dahulu');
@@ -268,10 +434,16 @@ export function SettingsDeployTab({
       return;
     }
     setTestingAdminGroup(true);
+    const activeProvider = (form.wa_provider || 'wapisender').toLowerCase() === 'rechat'
+      ? 'rechat'
+      : 'wapisender';
     try {
       const updated = await saveBotSettings(connection.webAppUrl, connection.adminToken, {
         admin_group_name: (form.admin_group_name || '').trim(),
         admin_group_id: targetGroupId,
+        wa_provider: activeProvider,
+        wapisender_base_url: form.wapisender_base_url,
+        wapisender_device_key: form.wapisender_device_key,
         mipos_send_endpoint: form.mipos_send_endpoint,
         mipos_device_id: form.mipos_device_id,
       });
@@ -281,8 +453,10 @@ export function SettingsDeployTab({
     } catch (err) {
       onNotify(
         'error',
-        'Pengiriman pesan tes ke MiPOS gagal',
-        err instanceof Error ? err.message : 'Periksa MIPOS_API_KEY, Endpoint, dan ID Grup.'
+        `Pengiriman pesan tes ke ${activeProvider === 'rechat' ? 'ReChat / MiPOS' : 'Wapisender'} gagal`,
+        err instanceof Error
+          ? err.message
+          : 'Periksa API Key gateway, Device Key/Endpoint, dan ID Grup.'
       );
     } finally {
       setTestingAdminGroup(false);
@@ -375,7 +549,7 @@ export function SettingsDeployTab({
           [
             { id: 'connection', label: 'Koneksi & Tampilan', icon: Link2 },
             { id: 'apikeys', label: 'API Key AI', icon: KeyRound },
-            { id: 'bot', label: 'Bot & Bahasa', icon: Bot },
+            { id: 'bot', label: 'Bot & Gateway WA', icon: Bot },
             { id: 'access', label: 'Akses & Batasan', icon: ShieldCheck },
             { id: 'quota', label: 'Grup Admin & Kuota', icon: Bell },
             { id: 'deploy', label: 'Kode & Deploy', icon: Code2 },
@@ -617,156 +791,561 @@ export function SettingsDeployTab({
         />
       )}
 
-      {/* SUB-TAB 2: BOT & BAHASA */}
+      {/* SUB-TAB 2: BOT & GATEWAY WA */}
       {category === 'bot' && (
-        <form onSubmit={handleSaveSettings} className="ios-surface rounded-3xl p-6 sm:p-8 space-y-6">
-          <div>
-            <h2 className="font-display text-lg font-bold text-slate-900">
-              Perilaku Bot, Gaya Jawaban &amp; Koneksi MiPOS
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Bot secara otomatis menjawab padat hemat kuota, menggabungkan 2+ sumber relevan bila
-              perlu, dan memformat teks WhatsApp secara bersih tanpa bintang ganda.
-            </p>
-          </div>
+        <form onSubmit={handleSaveSettings} className="space-y-6">
+          {/* Card 1: Gateway Switcher (Wapisender Default vs ReChat/MiPOS Preserved) */}
+          <section className="ios-surface rounded-3xl p-6 sm:p-8 space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  Penyedia Gateway WhatsApp Aktif
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Pilih layanan WhatsApp yang digunakan untuk mengirim dan menerima pesan. Pengaturan
+                  ReChat / MiPOS tetap tersimpan utuh dan dapat diaktifkan kembali kapan saja.
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0071E3] shrink-0">
+                <Smartphone className="w-3.5 h-3.5" />
+                Aktif:{' '}
+                {(form.wa_provider || 'wapisender').toLowerCase() === 'rechat'
+                  ? 'ReChat / MiPOS'
+                  : 'Wapisender'}
+              </span>
+            </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {(
+                [
+                  {
+                    id: 'wapisender' as const,
+                    title: 'Wapisender (Default)',
+                    desc: 'Mendukung simulasi mengetik, reply kutipan pesan, reaksi emoji proses, prioritas antrean admin, dan ambil daftar grup otomatis.',
+                  },
+                  {
+                    id: 'rechat' as const,
+                    title: 'ReChat / MiPOS (Cadangan Utuh)',
+                    desc: 'Mempertahankan integrasi wa.mipos.id / ReChat sebelumnya tanpa menghapus konfigurasi maupun endpoint lama.',
+                  },
+                ] as const
+              ).map((opt) => {
+                const selected =
+                  opt.id === 'rechat'
+                    ? (form.wa_provider || 'wapisender').toLowerCase() === 'rechat'
+                    : (form.wa_provider || 'wapisender').toLowerCase() !== 'rechat';
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setForm({ ...form, wa_provider: opt.id })}
+                    className={`text-left p-4 rounded-2xl border transition-all cursor-pointer ${
+                      selected
+                        ? 'border-[#0071E3] bg-[#0071E3]/[0.05] ring-2 ring-[#0071E3]/15'
+                        : 'border-slate-200/90 bg-white/80 hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-display text-sm font-bold text-slate-900">
+                        {opt.title}
+                      </span>
+                      <span
+                        className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                          selected
+                            ? 'border-[#0071E3] bg-[#0071E3] text-white'
+                            : 'border-slate-300 bg-white'
+                        }`}
+                      >
+                        {selected && <Check className="w-2.5 h-2.5" />}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">{opt.desc}</p>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Config Panel for Wapisender */}
+            {(form.wa_provider || 'wapisender').toLowerCase() !== 'rechat' ? (
+              <div className="pt-5 border-t border-slate-200/75 space-y-5">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                  <div className="lg:col-span-5">
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Base URL API Wapisender
+                    </label>
+                    <input
+                      type="url"
+                      value={form.wapisender_base_url || 'https://wapisender.id/api'}
+                      onChange={(e) => setForm({ ...form, wapisender_base_url: e.target.value })}
+                      placeholder="https://wapisender.id/api"
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                    />
+                  </div>
+
+                  <div className="lg:col-span-4">
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Device Key Wapisender
+                    </label>
+                    <input
+                      type="text"
+                      value={form.wapisender_device_key || ''}
+                      onChange={(e) => setForm({ ...form, wapisender_device_key: e.target.value })}
+                      placeholder="WAPI-XXXXXX"
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                    />
+                  </div>
+
+                  <div className="lg:col-span-3 flex items-end">
+                    <button
+                      type="button"
+                      disabled={!connection.connected || checkingDevice}
+                      onClick={handleCheckWapisenderDevice}
+                      className="w-full inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                    >
+                      {checkingDevice ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0071E3]" />
+                      ) : (
+                        <Activity className="w-3.5 h-3.5 text-[#0071E3]" />
+                      )}
+                      {checkingDevice ? 'Memeriksa...' : 'Cek Status Device'}
+                    </button>
+                  </div>
+                </div>
+
+                {deviceInfo && (
+                  <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950 flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <p className="font-semibold">
+                        Perangkat: {deviceInfo.name || deviceInfo.deviceKey} ·{' '}
+                        <span className="font-mono">{deviceInfo.phone || '-'}</span>
+                      </p>
+                      {deviceInfo.webhookUrl && (
+                        <p className="text-[11px] text-emerald-800 font-mono break-all">
+                          Webhook aktif: {deviceInfo.webhookUrl}
+                        </p>
+                      )}
+                    </div>
+                    <span className="font-mono font-semibold uppercase text-emerald-700">
+                      {deviceInfo.status}
+                    </span>
+                  </div>
+                )}
+
+                {/* Secure WAPISENDER_API_KEY saver */}
+                <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-slate-800">
+                      API Key Wapisender (Disimpan Aman di Script Properties GAS)
+                    </label>
+                    <span className="font-mono text-[11px] text-slate-600">
+                      {dashboard?.gatewayStatus?.hasWapisenderApiKey
+                        ? `Tersimpan: ${dashboard.gatewayStatus.wapisenderApiKeyMasked}`
+                        : 'Belum diatur di server'}
+                    </span>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <input
+                      type="password"
+                      value={wapiSecretInput}
+                      onChange={(e) => setWapiSecretInput(e.target.value)}
+                      placeholder="Tempel API Key dari menu API Access di wapisender.id"
+                      className="flex-1 min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white font-mono text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                    />
+                    <button
+                      type="button"
+                      disabled={!connection.connected || savingWapiSecret || !wapiSecretInput.trim()}
+                      onClick={() => handleSaveGatewaySecret('wapisender')}
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 py-2 rounded-xl bg-[#0071E3] text-white text-xs font-semibold hover:bg-[#0062C4] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                    >
+                      {savingWapiSecret ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <KeyRound className="w-3.5 h-3.5" />
+                      )}
+                      {savingWapiSecret ? 'Menyimpan...' : 'Simpan API Key ke Server'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Wapisender Interactive Messaging Controls */}
+                <div className="space-y-3 pt-1">
+                  <p className="text-xs font-semibold text-slate-800">
+                    Fitur Interaksi Canggih Wapisender
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {(
+                      [
+                        {
+                          key: 'wapisender_simulate_typing' as const,
+                          title: 'Simulasi Mengetik (Anti-Ban)',
+                          desc: 'Menampilkan status mengetik alami sebelum bot mengirim balasan.',
+                        },
+                        {
+                          key: 'wapisender_quote_reply' as const,
+                          title: 'Balas dengan Kutipan Pesan (Quote Reply)',
+                          desc: 'Mengutip pesan penanya agar rapi dan jelas terutama di grup ramai.',
+                        },
+                        {
+                          key: 'wapisender_react_processing' as const,
+                          title: 'Reaksi Emoji Saat Memproses',
+                          desc: 'Memberi tanda emoji otomatis begitu pertanyaan duwd-tanya mulai diproses.',
+                        },
+                      ] as const
+                    ).map((toggle) => {
+                      const active = (form[toggle.key] || 'true').toLowerCase() !== 'false';
+                      return (
+                        <button
+                          key={toggle.key}
+                          type="button"
+                          role="switch"
+                          aria-checked={active}
+                          onClick={() =>
+                            setForm({ ...form, [toggle.key]: active ? 'false' : 'true' })
+                          }
+                          className={`text-left p-3.5 rounded-2xl border transition-colors flex items-start justify-between gap-3 cursor-pointer ${
+                            active
+                              ? 'border-[#0071E3]/40 bg-[#0071E3]/[0.04]'
+                              : 'border-slate-200 bg-white/80'
+                          }`}
+                        >
+                          <div>
+                            <p className="text-xs font-semibold text-slate-900">{toggle.title}</p>
+                            <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                              {toggle.desc}
+                            </p>
+                          </div>
+                          <span
+                            className={`mt-0.5 inline-flex items-center px-2 py-0.5 rounded-lg text-[10px] font-semibold shrink-0 ${
+                              active
+                                ? 'bg-[#0071E3] text-white'
+                                : 'bg-slate-200 text-slate-600'
+                            }`}
+                          >
+                            {active ? 'Aktif' : 'Nonaktif'}
+                          </span>
+                        </button>
+                      );
+                    })}
+
+                    <div className="p-3.5 rounded-2xl border border-slate-200 bg-white/80 space-y-2">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-800 mb-1">
+                            Prioritas Antrean
+                          </label>
+                          <select
+                            value={form.wapisender_priority_roles || 'super_admin,admin'}
+                            onChange={(e) =>
+                              setForm({ ...form, wapisender_priority_roles: e.target.value })
+                            }
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                          >
+                            <option value="super_admin,admin">Super Admin &amp; Pengurus</option>
+                            <option value="super_admin">Super Admin saja</option>
+                            <option value="all">Semua Penanya</option>
+                            <option value="none">Nonaktif</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-800 mb-1">
+                            Emoji Proses
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={4}
+                            value={form.wapisender_processing_emoji || '⏳'}
+                            onChange={(e) =>
+                              setForm({ ...form, wapisender_processing_emoji: e.target.value })
+                            }
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-center text-sm"
+                          />
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        Menggunakan parameter <span className="font-mono">is_priority</span> dan{' '}
+                        <span className="font-mono">/message/reaction</span> resmi Wapisender.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              /* Config Panel for ReChat / MiPOS (100% Preserved) */
+              <div className="pt-5 border-t border-slate-200/75 space-y-4">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Endpoint Kirim Pesan MiPOS (wa.mipos.id / ReChat)
+                    </label>
+                    <input
+                      type="url"
+                      value={form.mipos_send_endpoint}
+                      onChange={(e) => setForm({ ...form, mipos_send_endpoint: e.target.value })}
+                      placeholder="https://wa.mipos.id/api/send-message"
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Device ID MiPOS (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      value={form.mipos_device_id}
+                      onChange={(e) => setForm({ ...form, mipos_device_id: e.target.value })}
+                      placeholder="Kosongkan jika hanya 1 nomor terhubung"
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                    />
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-slate-800">
+                      MIPOS_API_KEY (Tersimpan di Script Properties GAS)
+                    </label>
+                    <span className="font-mono text-[11px] text-slate-600">
+                      {dashboard?.gatewayStatus?.hasMiposApiKey
+                        ? `Tersimpan: ${dashboard.gatewayStatus.miposApiKeyMasked}`
+                        : 'Belum diatur di server'}
+                    </span>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <input
+                      type="password"
+                      value={rechatSecretInput}
+                      onChange={(e) => setRechatSecretInput(e.target.value)}
+                      placeholder="Opsional: isi untuk memperbarui MIPOS_API_KEY di server"
+                      className="flex-1 min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white font-mono text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                    />
+                    <button
+                      type="button"
+                      disabled={
+                        !connection.connected || savingRechatSecret || !rechatSecretInput.trim()
+                      }
+                      onClick={() => handleSaveGatewaySecret('rechat')}
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                    >
+                      {savingRechatSecret ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <KeyRound className="w-3.5 h-3.5" />
+                      )}
+                      {savingRechatSecret ? 'Menyimpan...' : 'Perbarui MIPOS_API_KEY'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Card 2: Kualitas Jawaban AI & Hemat Kuota */}
+          <section className="ios-surface rounded-3xl p-6 sm:p-8 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  Kecerdasan Balasan AI &amp; Penghematan Kuota
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Semua fakta tetap wajib bersumber dari dokumen DUWD, dengan penghematan token
+                  otomatis untuk pertanyaan berulang, sapaan sopan, dan pertanyaan lanjutan.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={!connection.connected || clearingCache}
+                onClick={handleClearAnswerCache}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
+              >
+                {clearingCache ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0071E3]" />
+                ) : (
+                  <Eraser className="w-3.5 h-3.5 text-[#0071E3]" />
+                )}
+                {clearingCache ? 'Membersihkan...' : 'Bersihkan Cache Jawaban'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {(
+                [
+                  {
+                    key: 'answer_cache_enabled' as const,
+                    title: 'Answer Cache Pintar (0 Token)',
+                    desc: 'Pertanyaan serupa dijawab instan dari cache tanpa memotong kuota Gemini. Otomatis reset bila dokumen diubah.',
+                  },
+                  {
+                    key: 'followup_memory_enabled' as const,
+                    title: 'Memori Lanjutan (2–3 Pesan)',
+                    desc: 'Memahami pertanyaan susulan seperti "itu kapan?" atau "siapa ketuanya?" selama 10 menit terakhir.',
+                  },
+                  {
+                    key: 'smalltalk_enabled' as const,
+                    title: 'Sapaan Umum Sopan (0 Token)',
+                    desc: 'Menjawab salam, selamat pagi, apa kabar, dan terima kasih secara santun tanpa halusinasi fakta.',
+                  },
+                ] as const
+              ).map((item) => {
+                const active = (form[item.key] || 'true').toLowerCase() !== 'false';
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    role="switch"
+                    aria-checked={active}
+                    onClick={() => setForm({ ...form, [item.key]: active ? 'false' : 'true' })}
+                    className={`text-left p-4 rounded-2xl border transition-colors flex flex-col justify-between gap-3 cursor-pointer ${
+                      active
+                        ? 'border-[#0071E3]/40 bg-[#0071E3]/[0.04]'
+                        : 'border-slate-200 bg-white/80'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-semibold text-slate-900">{item.title}</p>
+                        <span
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold shrink-0 ${
+                            active
+                              ? 'bg-[#0071E3] text-white'
+                              : 'bg-slate-200 text-slate-600'
+                          }`}
+                        >
+                          {active ? 'Aktif' : 'Nonaktif'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1.5 leading-relaxed">
+                        {item.desc}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Card 3: Perilaku Bot & Template Pesan */}
+          <section className="ios-surface rounded-3xl p-6 sm:p-8 space-y-6">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Kata Kode Pemicu WhatsApp
-              </label>
-              <input
-                type="text"
-                value={form.trigger_keyword}
-                onChange={(e) => setForm({ ...form, trigger_keyword: e.target.value })}
-                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
-              />
-              <p className="mt-1 text-[11px] text-slate-500">
-                Pesan tanpa kata kode ini langsung dilewati tanpa membaca arsip agar hemat kuota.
+              <h2 className="font-display text-lg font-bold text-slate-900">
+                Perilaku Bot, Model AI &amp; Template Balasan
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Bot secara otomatis menjawab padat hemat kuota, menggabungkan 2+ sumber relevan bila
+                perlu, dan memformat teks WhatsApp secara bersih tanpa bintang ganda.
               </p>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Status Layanan Bot
-              </label>
-              <select
-                value={form.bot_active}
-                onChange={(e) => setForm({ ...form, bot_active: e.target.value })}
-                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
-              >
-                <option value="true">Aktif (Merespons WhatsApp)</option>
-                <option value="false">Nonaktif Sementara</option>
-              </select>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Kata Kode Pemicu WhatsApp
+                </label>
+                <input
+                  type="text"
+                  value={form.trigger_keyword}
+                  onChange={(e) => setForm({ ...form, trigger_keyword: e.target.value })}
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Pesan tanpa kata kode ini langsung dilewati tanpa membaca arsip agar hemat kuota.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Status Layanan Bot
+                </label>
+                <select
+                  value={form.bot_active}
+                  onChange={(e) => setForm({ ...form, bot_active: e.target.value })}
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                >
+                  <option value="true">Aktif (Merespons WhatsApp)</option>
+                  <option value="false">Nonaktif Sementara</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Model AI Gemini
+                </label>
+                <select
+                  value={form.gemini_model}
+                  onChange={(e) => setForm({ ...form, gemini_model: e.target.value })}
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                >
+                  <option value="gemini-2.5-flash">gemini-2.5-flash (Stabil · Free Tier)</option>
+                  <option value="gemini-3-flash-preview">
+                    gemini-3-flash-preview (Cepat · Free Tier)
+                  </option>
+                  <option value="gemini-2.5-flash-lite">
+                    gemini-2.5-flash-lite (Hemat · Kuota Besar)
+                  </option>
+                  <option value="gemini-3.1-pro-preview">
+                    gemini-3.1-pro-preview (Khusus Billing/Berbayar)
+                  </option>
+                </select>
+              </div>
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Model AI Gemini
-              </label>
-              <select
-                value={form.gemini_model}
-                onChange={(e) => setForm({ ...form, gemini_model: e.target.value })}
-                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
-              >
-                <option value="gemini-2.5-flash">gemini-2.5-flash (Stabil · Free Tier)</option>
-                <option value="gemini-3-flash-preview">
-                  gemini-3-flash-preview (Cepat · Free Tier)
-                </option>
-                <option value="gemini-2.5-flash-lite">
-                  gemini-2.5-flash-lite (Hemat · Kuota Besar)
-                </option>
-                <option value="gemini-3.1-pro-preview">
-                  gemini-3.1-pro-preview (Khusus Billing/Berbayar)
-                </option>
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Catatan Gaya Bahasa Tambahan (Opsional)
-            </label>
-            <input
-              type="text"
-              value={form.system_instruction_extra}
-              onChange={(e) => setForm({ ...form, system_instruction_extra: e.target.value })}
-              placeholder="Contoh: Gunakan bahasa resmi santun ala pengurus DUWD"
-              className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
-            />
-          </div>
-
-          <div className="pt-4 border-t border-slate-200/75 grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Pesan Bila Informasi Tidak Ada di Arsip
-              </label>
-              <textarea
-                rows={3}
-                value={form.not_found_message}
-                onChange={(e) => setForm({ ...form, not_found_message: e.target.value })}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Pesan Saat Batas Frekuensi Tercapai
-              </label>
-              <textarea
-                rows={3}
-                value={form.rate_limit_message}
-                onChange={(e) => setForm({ ...form, rate_limit_message: e.target.value })}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Pesan Otomatis Saat Bot Sedang Istirahat (Kuota Harian Habis)
-            </label>
-            <textarea
-              rows={3}
-              value={form.quota_exhausted_message || ''}
-              onChange={(e) => setForm({ ...form, quota_exhausted_message: e.target.value })}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
-            />
-            <p className="mt-1 text-[11px] text-slate-500">
-              Gunakan penanda <span className="font-mono text-slate-800">{'{reset_wita}'}</span>{' '}
-              untuk otomatis menampilkan hari, tanggal, dan jam WITA saat layanan aktif kembali.
-            </p>
-          </div>
-
-          <div className="pt-4 border-t border-slate-200/75 grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Endpoint Kirim Pesan MiPOS (wa.mipos.id / ReChat)
-              </label>
-              <input
-                type="url"
-                value={form.mipos_send_endpoint}
-                onChange={(e) => setForm({ ...form, mipos_send_endpoint: e.target.value })}
-                placeholder="https://wa.mipos.id/api/send-message"
-                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Device ID MiPOS (Opsional)
+                Catatan Gaya Bahasa Tambahan (Opsional)
               </label>
               <input
                 type="text"
-                value={form.mipos_device_id}
-                onChange={(e) => setForm({ ...form, mipos_device_id: e.target.value })}
-                placeholder="Kosongkan jika hanya 1 nomor terhubung"
-                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                value={form.system_instruction_extra}
+                onChange={(e) => setForm({ ...form, system_instruction_extra: e.target.value })}
+                placeholder="Contoh: Gunakan bahasa resmi santun ala pengurus DUWD"
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
               />
             </div>
-          </div>
 
-          {saveFooter}
+            <div className="pt-4 border-t border-slate-200/75 grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Pesan Bila Informasi Tidak Ada di Arsip
+                </label>
+                <textarea
+                  rows={3}
+                  value={form.not_found_message}
+                  onChange={(e) => setForm({ ...form, not_found_message: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Pesan Saat Batas Frekuensi Tercapai
+                </label>
+                <textarea
+                  rows={3}
+                  value={form.rate_limit_message}
+                  onChange={(e) => setForm({ ...form, rate_limit_message: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                Pesan Otomatis Saat Bot Sedang Istirahat (Kuota Harian Habis)
+              </label>
+              <textarea
+                rows={3}
+                value={form.quota_exhausted_message || ''}
+                onChange={(e) => setForm({ ...form, quota_exhausted_message: e.target.value })}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
+              />
+              <p className="mt-1 text-[11px] text-slate-500">
+                Gunakan penanda <span className="font-mono text-slate-800">{'{reset_wita}'}</span>{' '}
+                untuk otomatis menampilkan hari, tanggal, dan jam WITA saat layanan aktif kembali.
+              </p>
+            </div>
+
+            {saveFooter}
+          </section>
         </form>
       )}
 
@@ -1098,20 +1677,86 @@ export function SettingsDeployTab({
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              disabled={!connection.connected || testingAdminGroup}
-              onClick={handleTestAdminGroup}
-              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
-            >
-              {testingAdminGroup ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0071E3]" />
-              ) : (
-                <Send className="w-3.5 h-3.5 text-[#0071E3]" />
+            <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+              {(form.wa_provider || 'wapisender').toLowerCase() !== 'rechat' && (
+                <button
+                  type="button"
+                  disabled={!connection.connected || loadingGroups}
+                  onClick={handleLoadWapisenderGroups}
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#0071E3]/30 bg-[#0071E3]/[0.06] text-xs font-semibold text-[#0071E3] hover:bg-[#0071E3]/[0.12] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                >
+                  {loadingGroups ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Users className="w-3.5 h-3.5" />
+                  )}
+                  {loadingGroups ? 'Mengambil Grup...' : 'Ambil Daftar Grup Otomatis'}
+                </button>
               )}
-              {testingAdminGroup ? 'Mengirim Tes...' : 'Tes Kirim ke Grup Admin'}
-            </button>
+              <button
+                type="button"
+                disabled={!connection.connected || testingAdminGroup}
+                onClick={handleTestAdminGroup}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+              >
+                {testingAdminGroup ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0071E3]" />
+                ) : (
+                  <Send className="w-3.5 h-3.5 text-[#0071E3]" />
+                )}
+                {testingAdminGroup ? 'Mengirim Tes...' : 'Tes Kirim ke Grup Admin'}
+              </button>
+            </div>
           </div>
+
+          {showGroupPicker && wapiGroups.length > 0 && (
+            <div className="rounded-2xl border border-slate-200/80 bg-slate-50/75 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-800">
+                  Pilih Grup WhatsApp dari Wapisender ({wapiGroups.length} grup)
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowGroupPicker(false)}
+                  className="text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
+              <div className="max-h-56 overflow-y-auto divide-y divide-slate-200/70 rounded-xl border border-slate-200 bg-white">
+                {wapiGroups.map((grp) => (
+                  <button
+                    key={grp.jid}
+                    type="button"
+                    onClick={() => {
+                      setForm({
+                        ...form,
+                        admin_group_name: grp.name,
+                        admin_group_id: grp.jid,
+                      });
+                      setShowGroupPicker(false);
+                      onNotify(
+                        'info',
+                        `Grup "${grp.name}" dipilih`,
+                        'Klik Simpan Pengaturan atau Tes Kirim ke Grup Admin.'
+                      );
+                    }}
+                    className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 flex items-center justify-between gap-3 cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 truncate">{grp.name}</p>
+                      <p className="text-[11px] font-mono text-slate-500 truncate">{grp.jid}</p>
+                    </div>
+                    {grp.participantsCount > 0 && (
+                      <span className="text-[11px] font-mono text-slate-500 tabular-nums shrink-0">
+                        {grp.participantsCount} anggota
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>

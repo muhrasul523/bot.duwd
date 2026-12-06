@@ -140,25 +140,31 @@ export const SCRIPT_PROPERTIES_GUIDE: ScriptPropertySpec[] = [
   {
     key: 'GEMINI_API_KEY',
     required: true,
-    description: 'API Key Gemini dari Google AI Studio. Disimpan aman hanya di server Apps Script.',
+    description: 'API Key Gemini utama dari Google AI Studio (dapat ditambah Multi-Key lewat menu Pengaturan). Disimpan aman hanya di server Apps Script.',
     example: 'AIzaSy... (diambil dari aistudio.google.com)',
   },
   {
-    key: 'MIPOS_API_KEY',
+    key: 'WAPISENDER_API_KEY',
     required: true,
-    description: 'API Key / Token autentikasi akun MiPOS (wa.mipos.id / ReChat) untuk mengirim balasan WhatsApp.',
+    description: 'API Key akun Wapisender (default gateway). Bisa diisi langsung dari Pengaturan → Bot & Gateway WA atau lewat Script Properties GAS.',
+    example: 'wapi_live_xxxxxxxx',
+  },
+  {
+    key: 'MIPOS_API_KEY',
+    required: false,
+    description: 'Opsional — hanya diperlukan jika penyedia gateway WA diganti ke ReChat / MiPOS (wa.mipos.id).',
     example: 'mipos_live_token_xxxx',
   },
   {
     key: 'WEBHOOK_SECRET',
     required: true,
-    description: 'Kata sandi acak buatan admin yang ditempel pada URL Webhook (?secret=...) untuk memvalidasi request MiPOS.',
+    description: 'Kata sandi acak buatan admin yang ditempel pada URL Webhook (?secret=...) untuk memvalidasi request masuk dari Wapisender / ReChat.',
     example: 'duwd_wh_9821a7c4',
   },
   {
     key: 'ADMIN_TOKEN',
     required: true,
-    description: 'Token rahasia buatan admin untuk mengautentikasi Portal Web Admin duwd.web.id ke Apps Script.',
+    description: 'Token rahasia buatan admin untuk mengautentikasi Portal Web Admin bot.duwd.web.id ke Apps Script.',
     example: 'duwd_admin_rahasia_2026',
   },
   {
@@ -199,7 +205,7 @@ export const DEPLOY_STEPS: DeployStep[] = [
     title: 'Atur Script Properties (Kunci Rahasia di Server GAS)',
     details: [
       'Di editor Apps Script, buka Project Settings (ikon gerigi di kiri) > gulir ke Script Properties > klik Add script property.',
-      'Tambahkan 4 properti wajib: GEMINI_API_KEY, MIPOS_API_KEY, WEBHOOK_SECRET, dan ADMIN_TOKEN, lalu klik Save script properties.',
+      'Tambahkan properti wajib: GEMINI_API_KEY, WAPISENDER_API_KEY (default gateway — atau bisa disimpan langsung dari tab Pengaturan Web), WEBHOOK_SECRET, dan ADMIN_TOKEN. Jika tetap ingin menggunakan ReChat / MiPOS sebagai cadangan, pertahankan juga MIPOS_API_KEY.',
     ],
   },
   {
@@ -207,7 +213,7 @@ export const DEPLOY_STEPS: DeployStep[] = [
     title: 'Deploy Google Apps Script sebagai Web App',
     details: [
       'Klik tombol Deploy > New deployment (atau Manage deployments > Edit > New version untuk pembaruan) > pilih tipe Web app.',
-      'Setel "Execute as" menjadi Me (akun pemilik Spreadsheet/Drive) dan "Who has access" menjadi Anyone (agar Webhook MiPOS dan Portal Admin bot.duwd.web.id dapat mengaksesnya).',
+      'Setel "Execute as" menjadi Me (akun pemilik Spreadsheet/Drive) dan "Who has access" menjadi Anyone (agar Webhook Wapisender/ReChat dan Portal Admin bot.duwd.web.id dapat mengaksesnya).',
       'Klik Deploy, lalu salin URL Web App yang berakhiran /exec.',
     ],
   },
@@ -217,15 +223,15 @@ export const DEPLOY_STEPS: DeployStep[] = [
     details: [
       'Push proyek ini dari Google AI Studio ke repositori GitHub (file code.gs dan public/CNAME sudah tersedia di repositori).',
       'Di GitHub repository > Settings > Pages, pastikan sumber GitHub Actions aktif dan Custom Domain mengarah ke bot.duwd.web.id dengan HTTPS aktif.',
-      'Buka bot.duwd.web.id, masuk ke tab Pengaturan, tempel URL Web App (/exec) dan ADMIN_TOKEN, klik Hubungkan, lalu simpan Tautan/ID Folder Google Drive target & daftar nomor Super Admin / Pengurus DUWD.',
+      'Buka bot.duwd.web.id, masuk ke tab Pengaturan, tempel URL Web App (/exec) dan ADMIN_TOKEN, klik Hubungkan, lalu simpan Device Key & API Key Wapisender (atau konfigurasi ReChat), Folder Google Drive, dan daftar nomor Super Admin / Pengurus DUWD.',
     ],
   },
   {
     step: 6,
-    title: 'Hubungkan URL Webhook ke MiPOS (wa.mipos.id / ReChat)',
+    title: 'Hubungkan URL Webhook ke Wapisender (Default) atau ReChat / MiPOS',
     details: [
-      'Masuk ke dashboard MiPOS (wa.mipos.id / ReChat) > menu Pengaturan Perangkat / Webhook.',
-      'Masukkan Webhook URL dengan format: <URL_WEB_APP_EXEC>?secret=<WEBHOOK_SECRET_ANDA> (metode POST JSON).',
+      'Untuk Wapisender (Default): buka dashboard wapisender.id > menu Devices > klik Edit/Pengaturan pada perangkat WA Anda > isi Webhook URL dengan format: <URL_WEB_APP_EXEC>?secret=<WEBHOOK_SECRET_ANDA>, lalu aktifkan event pesan masuk (message). Anda juga dapat mengujinya lewat menu Webhook Tester di Wapisender.',
+      'Untuk ReChat / MiPOS (Opsional): pilih penyedia ReChat / MiPOS di tab Pengaturan > Bot & Gateway WA, lalu pastikan Webhook URL di dashboard wa.mipos.id memakai format URL yang sama (<URL_WEB_APP_EXEC>?secret=<WEBHOOK_SECRET_ANDA>).',
       'Uji dari HP Anda di japri atau grup WhatsApp dengan mengirim pesan: "duwd-tanya [pertanyaan terkait dokumen resmi]". Bot akan langsung merespons meski laptop dalam keadaan mati.',
     ],
   },

@@ -158,6 +158,34 @@ export interface LastWebhookDiagnostic {
   send_error?: string;
 }
 
+export interface GatewayStatusInfo {
+  activeProvider: 'wapisender' | 'rechat';
+  activeProviderLabel: string;
+  hasWapisenderApiKey: boolean;
+  wapisenderApiKeyMasked: string;
+  wapisenderDeviceKey: string;
+  wapisenderBaseUrl: string;
+  hasMiposApiKey: boolean;
+  miposApiKeyMasked: string;
+  miposEndpoint: string;
+  miposDeviceId: string;
+}
+
+export interface WapisenderGroupItem {
+  jid: string;
+  name: string;
+  participantsCount: number;
+}
+
+export interface WapisenderDeviceInfo {
+  deviceKey: string;
+  name: string;
+  phone: string;
+  status: string;
+  webhookUrl: string;
+  raw?: Record<string, unknown>;
+}
+
 export interface BotSettings {
   trigger_keyword: string;
   drive_folder_id: string;
@@ -171,6 +199,17 @@ export interface BotSettings {
   not_found_message: string;
   max_context_chunks: string;
   bot_active: string;
+  wa_provider?: 'wapisender' | 'rechat' | string;
+  wapisender_base_url?: string;
+  wapisender_device_key?: string;
+  wapisender_simulate_typing?: string;
+  wapisender_quote_reply?: string;
+  wapisender_priority_roles?: string;
+  wapisender_react_processing?: string;
+  wapisender_processing_emoji?: string;
+  answer_cache_enabled?: string;
+  followup_memory_enabled?: string;
+  smalltalk_enabled?: string;
   mipos_send_endpoint: string;
   mipos_device_id: string;
   system_instruction_extra: string;
@@ -234,6 +273,7 @@ export interface DashboardPayload {
   lastStatusWebhook?: LastWebhookDiagnostic | null;
   apiKeys?: ApiKeyRecord[];
   apiKeyPool?: ApiKeyPoolSummary;
+  gatewayStatus?: GatewayStatusInfo;
 }
 
 export interface UploadProgressState {

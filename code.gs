@@ -190,14 +190,69 @@ var DEFAULT_SETTINGS = [
     description: 'Status aktif layanan WhatsApp (true/false).',
   },
   {
+    key: 'wa_provider',
+    value: 'wapisender',
+    description: 'Penyedia Gateway WhatsApp aktif: wapisender (default) atau rechat (MiPOS / ReChat).',
+  },
+  {
+    key: 'wapisender_base_url',
+    value: 'https://wapisender.id/api',
+    description: 'Base URL API Wapisender (default: https://wapisender.id/api).',
+  },
+  {
+    key: 'wapisender_device_key',
+    value: '',
+    description: 'Device Key perangkat aktif Wapisender (format: WAPI-XXXXXX).',
+  },
+  {
+    key: 'wapisender_simulate_typing',
+    value: 'true',
+    description: 'Aktifkan simulasi mengetik (simulate_typing) pada Wapisender agar lebih natural dan aman anti-banned.',
+  },
+  {
+    key: 'wapisender_quote_reply',
+    value: 'true',
+    description: 'Balas dengan mengutip pesan asli penanya (quoted_id & quoted_participant) pada Wapisender.',
+  },
+  {
+    key: 'wapisender_priority_roles',
+    value: 'true',
+    description: 'Berikan antrean prioritas (is_priority: true) untuk Super Admin & Pengurus DUWD, antrean standar untuk Publik.',
+  },
+  {
+    key: 'wapisender_react_processing',
+    value: 'true',
+    description: 'Kirim emoji reaksi singkat saat bot mulai memproses pertanyaan duwd-tanya di Wapisender.',
+  },
+  {
+    key: 'wapisender_processing_emoji',
+    value: '⏳',
+    description: 'Emoji reaksi yang dikirim sementara bot menyiapkan jawaban di Wapisender.',
+  },
+  {
+    key: 'answer_cache_enabled',
+    value: 'true',
+    description: 'Aktifkan Answer Cache pintar (0 token AI untuk pertanyaan berulang; otomatis reset saat dokumen diubah).',
+  },
+  {
+    key: 'followup_memory_enabled',
+    value: 'true',
+    description: 'Aktifkan memori percakapan singkat 2-3 pesan terakhir (10 menit) agar pertanyaan lanjutan nyambung.',
+  },
+  {
+    key: 'smalltalk_enabled',
+    value: 'true',
+    description: 'Izinkan bot menjawab sapaan/percakapan umum sopan (selamat pagi, assalamualaikum, terima kasih) tanpa mengarang data DUWD.',
+  },
+  {
     key: 'mipos_send_endpoint',
     value: 'https://wa.mipos.id/api/send-message',
-    description: 'URL pengiriman pesan keluar MiPOS / ReChat.',
+    description: 'URL pengiriman pesan keluar MiPOS / ReChat (tetap disimpan utuh saat beralih ke Wapisender).',
   },
   {
     key: 'mipos_device_id',
     value: '',
-    description: 'Opsional: Device ID / Session ID perangkat WhatsApp pada MiPOS.',
+    description: 'Opsional: Device ID / Session ID perangkat WhatsApp pada MiPOS / ReChat.',
   },
   {
     key: 'system_instruction_extra',
@@ -704,6 +759,10 @@ function isAdminAction_(action) {
     reorderApiKey: 1,
     resetApiKeyCooldown: 1,
     deleteApiKey: 1,
+    fetchWapisenderGroups: 1,
+    getWapisenderDeviceInfo: 1,
+    saveGatewaySecret: 1,
+    clearAnswerCache: 1,
   };
   return Boolean(allowed[String(action || '')]);
 }
@@ -841,14 +900,14 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
   }
   if (
     eventName &&
-    /(?:^|[._-])(ack|receipt|presence|connection|typing|outbound|messages?\.update|status\.update|message\.ack|messages?\.status|device\.status)(?:$|[._-])/i.test(
+    /(?:^|[._-])(ack|receipt|presence|connection|typing|outbound|messages?\.update|status\.update|message\.ack|messages?\.status|device[._-]status|reaction|group_participant_join|group_participant_leave)(?:$|[._-])/i.test(
       eventName
     )
   ) {
     recordStatusWebhookTrace_({
       timestamp_wita: formatWita_(new Date()),
       status: 'IGNORED_EVENT',
-      reason: 'Event status "' + eventName + '" diterima & diabaikan (bukan pesan masuk).',
+      reason: 'Event sistem "' + eventName + '" diterima & diabaikan (bukan pertanyaan masuk).',
       chat_type: msg.isGroup ? 'group' : 'private',
       sender_id: msg.senderId,
       sender_name: msg.senderName,
@@ -1020,7 +1079,11 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
         '* beserta pertanyaan Anda.\n\nContoh:\n• ' +
         trigger +
         ' Apa program prioritas DUWD 2027?';
-      var helpSend = sendMiposMessage_(settings, targetDestination, helpReply, msg.isGroup);
+      var helpSend = sendMiposMessage_(settings, targetDestination, helpReply, msg.isGroup, {
+        quotedId: msg.messageId,
+        quotedParticipant: msg.senderJid,
+        isPriority: true,
+      });
       if (helpSend.ok && !helpSend.skippedDuplicate) {
         recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
       }
@@ -1062,7 +1125,11 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
         var waitMsg =
           settings.rate_limit_message ||
           'Mohon maaf, permintaan Anda terlalu cepat. Silakan tunggu beberapa menit sebelum bertanya kembali.';
-        var rlSend = sendMiposMessage_(settings, targetDestination, waitMsg, msg.isGroup);
+        var rlSend = sendMiposMessage_(settings, targetDestination, waitMsg, msg.isGroup, {
+          quotedId: msg.messageId,
+          quotedParticipant: msg.senderJid,
+          isPriority: false,
+        });
         if (rlSend.ok && !rlSend.skippedDuplicate) {
           recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
         }
@@ -1098,10 +1165,48 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       }
     }
 
-    // 6C. Jawab pertanyaan berbasis sumber + tangani kondisi kuota habis dengan pesan istirahat sopan
+    var rolePriorityEnabled =
+      String(settings.wapisender_priority_roles || 'true').toLowerCase() !== 'false';
+    var isPriorityRole =
+      !rolePriorityEnabled ||
+      policy.role === 'SUPER_ADMIN' ||
+      policy.role === 'ADMIN';
+    var replySendOptions = {
+      quotedId: msg.messageId,
+      quotedParticipant: msg.senderJid,
+      isPriority: isPriorityRole,
+    };
+
+    // Opsional (khusus Wapisender): kirim reaksi singkat (misal ⏳) saat mulai memproses
+    if (
+      getActiveWaProvider_(settings) === 'wapisender' &&
+      String(settings.wapisender_react_processing || 'true').toLowerCase() !== 'false' &&
+      msg.messageId
+    ) {
+      try {
+        var procEmoji = String(settings.wapisender_processing_emoji || '⏳').trim() || '⏳';
+        sendWapisenderReaction_(
+          settings,
+          targetDestination,
+          msg.isGroup,
+          msg.messageId,
+          msg.senderJid,
+          procEmoji
+        );
+      } catch (reactErr) {}
+    }
+
+    var memoryKey =
+      (msg.isGroup ? 'grp:' + msg.groupId + ':' : 'prv:') +
+      (normalizeWaNumber_(msg.senderId) || msg.senderId || targetDestination);
+
+    // 6C. Jawab pertanyaan berbasis sumber + cache pintar + follow-up memory + small-talk sopan
     var aiResult;
     try {
-      aiResult = answerFromKnowledgeBase_(ss, extracted.question, settings, policy);
+      aiResult = answerFromKnowledgeBase_(ss, extracted.question, settings, policy, {
+        memoryKey: memoryKey,
+        senderName: msg.senderName,
+      });
     } catch (aiErr) {
       var errText = String(aiErr && aiErr.message ? aiErr.message : aiErr);
       var isQuotaErr =
@@ -1117,7 +1222,13 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
           'Mohon maaf, layanan DUWD - WA BOT sedang beristirahat sementara karena batas harian telah tercapai. Silakan coba kembali mulai {reset_wita}.';
         var restMsg = restTemplate.replace(/\{reset_wita\}/gi, resetWita);
 
-        var restSend = sendMiposMessage_(settings, targetDestination, restMsg, msg.isGroup);
+        var restSend = sendMiposMessage_(
+          settings,
+          targetDestination,
+          restMsg,
+          msg.isGroup,
+          replySendOptions
+        );
         if (restSend.ok && !restSend.skippedDuplicate) {
           recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
         }
@@ -1204,11 +1315,23 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       return jsonResponse_({ ok: false, status: 'ERROR', error: errText });
     }
 
-    // 6D. Kirim balasan ke WhatsApp via MiPOS (dengan preview_url: false)
-    var sendResult = sendMiposMessage_(settings, targetDestination, aiResult.answer, msg.isGroup);
+    // 6D. Kirim balasan ke WhatsApp via Gateway Aktif (Wapisender / ReChat)
+    var sendResult = sendMiposMessage_(
+      settings,
+      targetDestination,
+      aiResult.answer,
+      msg.isGroup,
+      replySendOptions
+    );
     if (sendResult.ok && !sendResult.skippedDuplicate) {
       recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
     }
+
+    var replySourceTag = aiResult.fromCache
+      ? ' · Cache 0-Token'
+      : aiResult.isSmallTalk
+      ? ' · Sapaan Umum'
+      : '';
 
     // Catat log ke tab ChatLogs (WITA)
     logChatInteraction_(ss, {
@@ -1229,7 +1352,12 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       timestamp_wita: formatWita_(new Date()),
       status: sendResult.ok ? aiResult.status : 'SEND_ERROR',
       reason: sendResult.ok
-        ? 'Balasan terkirim [' + policy.label + '].'
+        ? 'Balasan terkirim [' +
+          policy.label +
+          ' · ' +
+          getActiveWaProviderLabel_(settings) +
+          replySourceTag +
+          '].'
         : sendResult.error,
       chat_type: msg.isGroup ? 'group' : 'private',
       sender_id: msg.senderId,
@@ -1627,10 +1755,24 @@ function normalizeMiposMessage_(payload) {
     candidateId = '';
   }
 
+  var senderJid = String(
+    data.sender_jid ||
+      data.senderJid ||
+      keyObj.participant ||
+      data.participant ||
+      root.sender_jid ||
+      root.senderJid ||
+      (!isGroup && remoteJid && remoteJid.indexOf('@') !== -1 ? remoteJid : '') ||
+      (finalSenderId && /^\d{8,16}$/.test(finalSenderId)
+        ? finalSenderId + '@s.whatsapp.net'
+        : '')
+  ).trim();
+
   return {
     messageId: candidateId,
     text: String(text || '').trim(),
     senderId: finalSenderId,
+    senderJid: senderJid,
     replyTarget: replyTarget,
     senderName: senderName,
     groupId: finalGroupId,
@@ -2023,10 +2165,459 @@ function checkAndRecordRateLimit_(ss, actorKey, chatType, settings, policy) {
 }
 
 /**
+ * ============================================================================
+ * 3C. ADAPTER GATEWAY WHATSAPP MULTI-PROVIDER (WAPISENDER DEFAULT + RECHAT/MIPOS)
+ * ============================================================================
+ */
+
+function getActiveWaProvider_(settings) {
+  var raw = String((settings && settings.wa_provider) || 'wapisender')
+    .trim()
+    .toLowerCase();
+  return raw === 'rechat' || raw === 'mipos' ? 'rechat' : 'wapisender';
+}
+
+function getActiveWaProviderLabel_(settings) {
+  return getActiveWaProvider_(settings) === 'rechat' ? 'ReChat / MiPOS' : 'Wapisender';
+}
+
+function maskSecretToken_(raw) {
+  var s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.length <= 8) return '••••' + s.slice(-2);
+  return s.slice(0, 5) + '••••••' + s.slice(-4);
+}
+
+function buildGatewayStatusPayload_(settings) {
+  var props = PropertiesService.getScriptProperties();
+  var wapiKey = (props.getProperty('WAPISENDER_API_KEY') || '').trim();
+  var miposKey = (props.getProperty('MIPOS_API_KEY') || '').trim();
+  var provider = getActiveWaProvider_(settings);
+  return {
+    activeProvider: provider,
+    activeProviderLabel: getActiveWaProviderLabel_(settings),
+    hasWapisenderApiKey: Boolean(wapiKey),
+    wapisenderApiKeyMasked: maskSecretToken_(wapiKey),
+    wapisenderDeviceKey: String((settings && settings.wapisender_device_key) || '').trim(),
+    wapisenderBaseUrl: String(
+      (settings && settings.wapisender_base_url) || 'https://wapisender.id/api'
+    ).trim(),
+    hasMiposApiKey: Boolean(miposKey),
+    miposApiKeyMasked: maskSecretToken_(miposKey),
+    miposEndpoint: String(
+      (settings && settings.mipos_send_endpoint) || 'https://wa.mipos.id/api/send-message'
+    ).trim(),
+    miposDeviceId: String((settings && settings.mipos_device_id) || '').trim(),
+  };
+}
+
+function getWapisenderCredentials_(settings) {
+  var props = PropertiesService.getScriptProperties();
+  var apiKey = (props.getProperty('WAPISENDER_API_KEY') || '').trim();
+  var baseUrl = String((settings && settings.wapisender_base_url) || 'https://wapisender.id/api')
+    .trim()
+    .replace(/\/+$/, '');
+  var deviceKey = String((settings && settings.wapisender_device_key) || '').trim();
+  return {
+    apiKey: apiKey,
+    baseUrl: baseUrl || 'https://wapisender.id/api',
+    deviceKey: deviceKey,
+  };
+}
+
+function wapisenderApiRequest_(settings, method, path, bodyObj, queryObj) {
+  var cred = getWapisenderCredentials_(settings);
+  if (!cred.apiKey) {
+    return {
+      ok: false,
+      error:
+        'WAPISENDER_API_KEY belum diatur. Simpan API Key Wapisender melalui Pengaturan → Bot & Gateway WA atau Script Properties.',
+      data: null,
+    };
+  }
+  var cleanPath = String(path || '').charAt(0) === '/' ? String(path) : '/' + String(path || '');
+  var url = cred.baseUrl + cleanPath;
+  var upperMethod = String(method || 'POST').toUpperCase();
+
+  var fetchOpts = {
+    method: upperMethod.toLowerCase(),
+    headers: {
+      Authorization: 'Bearer ' + cred.apiKey,
+      Accept: 'application/json',
+    },
+    muteHttpExceptions: true,
+  };
+
+  if (upperMethod === 'GET') {
+    var qs = ['api_key=' + encodeURIComponent(cred.apiKey)];
+    if (cred.deviceKey) {
+      qs.push('device_key=' + encodeURIComponent(cred.deviceKey));
+    }
+    if (queryObj && typeof queryObj === 'object') {
+      Object.keys(queryObj).forEach(function (k) {
+        if (queryObj[k] !== undefined && queryObj[k] !== null && queryObj[k] !== '') {
+          qs.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(queryObj[k])));
+        }
+      });
+    }
+    url += (url.indexOf('?') === -1 ? '?' : '&') + qs.join('&');
+  } else {
+    var payload = {};
+    if (bodyObj && typeof bodyObj === 'object') {
+      Object.keys(bodyObj).forEach(function (k) {
+        if (bodyObj[k] !== undefined) {
+          payload[k] = bodyObj[k];
+        }
+      });
+    }
+    if (!payload.api_key) payload.api_key = cred.apiKey;
+    if (cred.deviceKey && payload.device_key === undefined) {
+      payload.device_key = cred.deviceKey;
+    }
+    fetchOpts.contentType = 'application/json';
+    fetchOpts.payload = JSON.stringify(payload);
+  }
+
+  try {
+    var resp = UrlFetchApp.fetch(url, fetchOpts);
+    var code = resp.getResponseCode();
+    var rawText = resp.getContentText() || '';
+    var parsed = null;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch (e) {}
+
+    if (code >= 200 && code < 300) {
+      if (
+        parsed &&
+        (parsed.status === false ||
+          parsed.success === false ||
+          parsed.ok === false ||
+          String(parsed.status || '').toLowerCase() === 'error' ||
+          String(parsed.status || '').toLowerCase() === 'failed')
+      ) {
+        var msgErr = parsed.message || parsed.msg || parsed.error || rawText.slice(0, 260);
+        return {
+          ok: false,
+          error: 'Wapisender menolak permintaan: ' + String(msgErr),
+          data: parsed,
+          httpCode: code,
+        };
+      }
+      return {
+        ok: true,
+        error: '',
+        data: parsed !== null ? parsed : rawText,
+        httpCode: code,
+      };
+    }
+
+    var errDetail =
+      (parsed && (parsed.message || parsed.error || parsed.msg)) || rawText.slice(0, 280);
+    return {
+      ok: false,
+      error: 'Wapisender HTTP ' + code + ': ' + String(errDetail),
+      data: parsed,
+      httpCode: code,
+    };
+  } catch (err) {
+    return { ok: false, error: 'Gagal menghubungi Wapisender: ' + String(err), data: null };
+  }
+}
+
+/**
+ * Mengirim pesan teks melalui Wapisender (`POST /api/message/send`) lengkap dengan
+ * dukungan grup (`group`), japri (`to`), quote/reply (`quoted_id` + `quoted_participant`),
+ * simulasi mengetik (`simulate_typing`), dan prioritas antrean (`is_priority`).
+ */
+function sendWapisenderMessage_(settings, target, messageText, isGroup, options) {
+  var cred = getWapisenderCredentials_(settings);
+  if (!cred.apiKey) {
+    return {
+      ok: false,
+      error:
+        'WAPISENDER_API_KEY belum diisi. Masukkan API Key Wapisender di Pengaturan → Bot & Gateway WA.',
+    };
+  }
+  if (!cred.deviceKey) {
+    return {
+      ok: false,
+      error:
+        'Device Key Wapisender (format WAPI-XXXXXX) belum diisi di Pengaturan → Bot & Gateway WA.',
+    };
+  }
+
+  // Penjaga lapisan akhir: cegah pengiriman ulang isi pesan identik ke tujuan sama dalam 30 detik
+  var outDedupKey = 'wa_out_' + shortHash_(String(target || '') + '|' + String(messageText || ''));
+  var outCache = null;
+  try {
+    outCache = CacheService.getScriptCache();
+    if (outCache.get(outDedupKey)) {
+      return { ok: true, error: '', skippedDuplicate: true };
+    }
+    outCache.put(outDedupKey, '1', 30);
+  } catch (cacheErr) {}
+
+  var opts = options && typeof options === 'object' ? options : {};
+  var simulateTyping =
+    opts.simulateTyping !== undefined
+      ? Boolean(opts.simulateTyping)
+      : String(settings.wapisender_simulate_typing || 'true').toLowerCase() !== 'false';
+  var isPriority = opts.isPriority !== undefined ? Boolean(opts.isPriority) : true;
+  var quoteEnabled =
+    String(settings.wapisender_quote_reply || 'true').toLowerCase() !== 'false';
+
+  var payload = {
+    api_key: cred.apiKey,
+    device_key: cred.deviceKey,
+    message: String(messageText || ''),
+    is_priority: isPriority,
+    simulate_typing: simulateTyping,
+  };
+
+  var targetStr = String(target || '').trim();
+  if (isGroup || targetStr.indexOf('@g.us') !== -1) {
+    payload.group = targetStr;
+  } else {
+    payload.to = targetStr;
+  }
+
+  if (quoteEnabled && opts.quotedId) {
+    payload.quoted_id = String(opts.quotedId).trim();
+    if (opts.quotedParticipant) {
+      var qp = String(opts.quotedParticipant).trim();
+      if (qp && qp.indexOf('@') === -1 && /^\d{8,16}$/.test(qp)) {
+        qp = qp + '@s.whatsapp.net';
+      }
+      if (qp) {
+        payload.quoted_participant = qp;
+      }
+    }
+  }
+  if (opts.tagAll) {
+    payload.tag_all = true;
+  }
+  if (Array.isArray(opts.mentions) && opts.mentions.length > 0) {
+    payload.mentions = opts.mentions;
+  }
+
+  var res = wapisenderApiRequest_(settings, 'POST', '/message/send', payload);
+  if (!res.ok && outCache) {
+    try {
+      outCache.remove(outDedupKey);
+    } catch (e) {}
+  }
+  return { ok: res.ok, error: res.error || '', data: res.data };
+}
+
+/**
+ * Helper lengkap Wapisender Messaging & Utility sesuai wapisender.id/api-docs.
+ */
+function sendWapisenderReaction_(settings, target, isGroup, messageId, senderJid, emoji) {
+  if (!messageId || !emoji) return { ok: false, error: 'message_id dan emoji wajib diisi.' };
+  var payload = {
+    message_id: String(messageId).trim(),
+    emoji: String(emoji).trim(),
+  };
+  var targetStr = String(target || '').trim();
+  if (isGroup || targetStr.indexOf('@g.us') !== -1) {
+    payload.group = targetStr;
+  } else {
+    payload.to = targetStr;
+  }
+  if (senderJid) {
+    var sj = String(senderJid).trim();
+    if (sj.indexOf('@') === -1 && /^\d{8,16}$/.test(sj)) sj += '@s.whatsapp.net';
+    payload.sender_jid = sj;
+  }
+  return wapisenderApiRequest_(settings, 'POST', '/message/reaction', payload);
+}
+
+function sendWapisenderMedia_(settings, target, isGroup, opts) {
+  var o = opts || {};
+  var payload = {
+    caption: o.caption || '',
+    filename: o.filename || undefined,
+    mimetype: o.mimetype || undefined,
+    file_url: o.fileUrl || undefined,
+    media_data: o.mediaData || undefined,
+  };
+  var targetStr = String(target || '').trim();
+  if (isGroup || targetStr.indexOf('@g.us') !== -1) {
+    payload.group = targetStr;
+  } else {
+    payload.to = targetStr;
+  }
+  return wapisenderApiRequest_(settings, 'POST', '/message/media', payload);
+}
+
+function sendWapisenderLocation_(settings, target, isGroup, opts) {
+  var o = opts || {};
+  var payload = {
+    lat: o.lat,
+    long: o.long,
+    name: o.name || '',
+    address: o.address || '',
+  };
+  var targetStr = String(target || '').trim();
+  if (isGroup || targetStr.indexOf('@g.us') !== -1) {
+    payload.group = targetStr;
+  } else {
+    payload.to = targetStr;
+  }
+  return wapisenderApiRequest_(settings, 'POST', '/message/location', payload);
+}
+
+function sendWapisenderContact_(settings, target, isGroup, opts) {
+  var o = opts || {};
+  var payload = {
+    contact_name: o.contactName || '',
+    contact_number: o.contactNumber || '',
+  };
+  var targetStr = String(target || '').trim();
+  if (isGroup || targetStr.indexOf('@g.us') !== -1) {
+    payload.group = targetStr;
+  } else {
+    payload.to = targetStr;
+  }
+  return wapisenderApiRequest_(settings, 'POST', '/message/contact', payload);
+}
+
+function sendWapisenderPoll_(settings, target, isGroup, opts) {
+  var o = opts || {};
+  var payload = {
+    question: o.question || '',
+    options: Array.isArray(o.options) ? o.options : [],
+    max_validators: o.maxValidators || 1,
+  };
+  var targetStr = String(target || '').trim();
+  if (isGroup || targetStr.indexOf('@g.us') !== -1) {
+    payload.group = targetStr;
+  } else {
+    payload.to = targetStr;
+  }
+  return wapisenderApiRequest_(settings, 'POST', '/message/poll', payload);
+}
+
+function deleteWapisenderMessage_(settings, target, isGroup, messageId, senderJid, deleteType) {
+  var payload = {
+    message_id: String(messageId || '').trim(),
+    delete_type: deleteType || 'everyone',
+  };
+  var targetStr = String(target || '').trim();
+  if (isGroup || targetStr.indexOf('@g.us') !== -1) {
+    payload.group = targetStr;
+  } else {
+    payload.to = targetStr;
+  }
+  if (senderJid) {
+    payload.sender_jid = String(senderJid).trim();
+  }
+  return wapisenderApiRequest_(settings, 'POST', '/message/delete', payload);
+}
+
+function fetchWapisenderGroups_(settings) {
+  var cred = getWapisenderCredentials_(settings);
+  if (!cred.deviceKey) {
+    throw new Error(
+      'Device Key Wapisender (WAPI-XXXXXX) belum diisi di Pengaturan → Bot & Gateway WA.'
+    );
+  }
+  var res = wapisenderApiRequest_(settings, 'POST', '/device/groups', {
+    device_key: cred.deviceKey,
+  });
+  if (!res.ok) {
+    throw new Error(res.error || 'Gagal mengambil daftar grup dari Wapisender.');
+  }
+  var rawList = [];
+  if (res.data && Array.isArray(res.data.data)) {
+    rawList = res.data.data;
+  } else if (res.data && res.data.data && Array.isArray(res.data.data.groups)) {
+    rawList = res.data.data.groups;
+  } else if (Array.isArray(res.data)) {
+    rawList = res.data;
+  }
+  return rawList
+    .map(function (g) {
+      var jid = String(g.jid || g.id || g.group_jid || g.groupId || '').trim();
+      var name = String(g.name || g.subject || g.title || jid || 'Grup Tanpa Nama').trim();
+      var count = Number(
+        g.participants_count ||
+          g.participant_count ||
+          g.size ||
+          (Array.isArray(g.participants) ? g.participants.length : 0)
+      );
+      return {
+        jid: jid,
+        name: name,
+        participantsCount: count || 0,
+      };
+    })
+    .filter(function (item) {
+      return Boolean(item.jid);
+    });
+}
+
+function getWapisenderDeviceInfo_(settings) {
+  var cred = getWapisenderCredentials_(settings);
+  if (!cred.deviceKey) {
+    throw new Error(
+      'Device Key Wapisender (WAPI-XXXXXX) belum diisi di Pengaturan → Bot & Gateway WA.'
+    );
+  }
+  var res = wapisenderApiRequest_(settings, 'POST', '/device/info', {
+    device_key: cred.deviceKey,
+  });
+  if (!res.ok) {
+    throw new Error(res.error || 'Gagal memeriksa status perangkat Wapisender.');
+  }
+  var d = (res.data && res.data.data) || res.data || {};
+  return {
+    deviceKey: String(d.device_key || d.key || cred.deviceKey),
+    name: String(d.name || d.device_name || ''),
+    phone: String(d.phone || d.number || d.wid || ''),
+    status: String(d.status || d.connection_status || (d.connected ? 'connected' : 'unknown')),
+    webhookUrl: String(d.webhook_url || d.webhook || ''),
+    raw: d,
+  };
+}
+
+function validateWapisenderNumbers_(settings, phones) {
+  var cred = getWapisenderCredentials_(settings);
+  if (!cred.deviceKey) {
+    throw new Error(
+      'Device Key Wapisender (WAPI-XXXXXX) belum diisi di Pengaturan → Bot & Gateway WA.'
+    );
+  }
+  var list = Array.isArray(phones) ? phones : [phones];
+  var payload =
+    list.length === 1
+      ? { device_key: cred.deviceKey, phone: String(list[0]) }
+      : { device_key: cred.deviceKey, phones: list };
+  var res = wapisenderApiRequest_(settings, 'POST', '/device/validate', payload);
+  if (!res.ok) {
+    throw new Error(res.error || 'Gagal memvalidasi nomor WhatsApp melalui Wapisender.');
+  }
+  return (res.data && res.data.data) || res.data || [];
+}
+
+/**
+ * Dispatcher Pengiriman Pesan WhatsApp:
+ * - Jika `wa_provider === 'wapisender'` (default) -> kirim via Wapisender (`/api/message/send`)
+ * - Jika `wa_provider === 'rechat'` -> kirim via ReChat / MiPOS (kode lama tetap utuh 100%)
+ */
+function sendMiposMessage_(settings, target, messageText, isGroup, options) {
+  if (getActiveWaProvider_(settings) === 'wapisender') {
+    return sendWapisenderMessage_(settings, target, messageText, isGroup, options);
+  }
+  return sendRechatMessage_(settings, target, messageText, isGroup);
+}
+
+/**
  * Mengirim balasan pesan ke WhatsApp melalui API MiPOS (wa.mipos.id / ReChat).
  * Menyertakan preview_url: false & linkPreview: false agar tautan tidak melebarkan pesan.
  */
-function sendMiposMessage_(settings, target, messageText, isGroup) {
+function sendRechatMessage_(settings, target, messageText, isGroup) {
   var props = PropertiesService.getScriptProperties();
   var apiKey = (props.getProperty('MIPOS_API_KEY') || '').trim();
   var endpoint = (settings.mipos_send_endpoint || 'https://wa.mipos.id/api/send-message').trim();
@@ -2194,7 +2785,210 @@ function sanitizeWhatsAppMarkdown_(rawText) {
   return text.trim();
 }
 
-function answerFromKnowledgeBase_(ss, question, settings, policy) {
+/**
+ * ============================================================================
+ * 4A. ANSWER CACHE PINTAR, MEMORI FOLLOW-UP, & SAPAAN UMUM SOPAN (0-TOKEN)
+ * ============================================================================
+ */
+
+function getKnowledgeBaseVersion_() {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var ver = props.getProperty('DUWD_KB_VERSION');
+    if (ver) return ver;
+    props.setProperty('DUWD_KB_VERSION', '1');
+    return '1';
+  } catch (e) {
+    return '1';
+  }
+}
+
+function bumpKnowledgeBaseVersion_() {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var nextVer = String(Date.now());
+    props.setProperty('DUWD_KB_VERSION', nextVer);
+    return nextVer;
+  } catch (e) {
+    return String(Date.now());
+  }
+}
+
+function getAnswerCacheKey_(question, policy, settings) {
+  var kbVer = getKnowledgeBaseVersion_();
+  var tierKey = policy
+    ? String(policy.role || 'PUBLIC') + ':' + String(policy.maxWords || 0)
+    : 'FULL:0';
+  var modelKey = String((settings && settings.gemini_model) || 'gemini-2.5-flash').trim();
+  var qNorm = normalizeText_(question);
+  return 'duwd_ans_' + shortHash_(kbVer + '|' + tierKey + '|' + modelKey + '|' + qNorm);
+}
+
+function getCachedAnswer_(question, policy, settings) {
+  try {
+    var raw = CacheService.getScriptCache().get(getAnswerCacheKey_(question, policy, settings));
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function saveCachedAnswer_(question, policy, settings, payloadObj) {
+  try {
+    CacheService.getScriptCache().put(
+      getAnswerCacheKey_(question, policy, settings),
+      JSON.stringify(payloadObj),
+      21600 // 6 jam (otomatis ter-invalidasi lebih cepat bila dokumen berubah)
+    );
+  } catch (e) {}
+}
+
+function getChatFollowupHistory_(memoryKey) {
+  if (!memoryKey) return [];
+  try {
+    var raw = CacheService.getScriptCache().get('duwd_mem_' + shortHash_(memoryKey));
+    var parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function appendChatFollowupHistory_(memoryKey, question, answer) {
+  if (!memoryKey || !question || !answer) return;
+  try {
+    var history = getChatFollowupHistory_(memoryKey);
+    history.push({
+      q: String(question).slice(0, 220),
+      a: String(answer).replace(/\s+/g, ' ').slice(0, 320),
+      at: Date.now(),
+    });
+    if (history.length > 3) {
+      history = history.slice(history.length - 3);
+    }
+    CacheService.getScriptCache().put(
+      'duwd_mem_' + shortHash_(memoryKey),
+      JSON.stringify(history),
+      600 // 10 menit
+    );
+  } catch (e) {}
+}
+
+function isLikelyFollowupQuestion_(question) {
+  var q = normalizeText_(question);
+  if (!q) return false;
+  var words = q.split(' ').filter(Boolean);
+  if (words.length <= 4) return true;
+  return /\b(itu|tersebut|tadi|sebelumnya|lanjut|lanjutkan|detailnya|rinciannya|maksudnya|nomor|poin|yang ke|bagaimana dengan|kalau|lalu|terus|siapa ketuanya|siapa pj|kapan pelaksanaannya|berapa anggarannya)\b/i.test(
+    q
+  );
+}
+
+/**
+ * Menangani sapaan & percakapan ringan sopan di luar dokumen secara instan (0 token AI)
+ * agar tetap ramah namun tidak pernah mengarang informasi resmi DUWD.
+ */
+function tryBuildPoliteSmallTalkReply_(question, triggerKeyword) {
+  var q = normalizeText_(question);
+  if (!q) return null;
+  var words = q.split(' ').filter(Boolean);
+  // Hanya intercept bila kalimatnya pendek & murni sapaan/basa-basi (tidak mengandung pertanyaan substantif)
+  if (words.length > 7) return null;
+  if (
+    /\b(program|proker|visi|misi|target|pasal|ayat|bab|anggaran|jadwal|rapat|rakernas|mukernas|pengurus|struktur|ketua|sekretaris|dpw|dpd|wilayah|daerah|laporan|data|jumlah|daftar|pedoman|sk|surat)\b/i.test(
+      q
+    )
+  ) {
+    return null;
+  }
+
+  var kw = String(triggerKeyword || 'duwd-tanya').trim();
+
+  if (/^(ass?ala+mu\s*alaikum|salam|ass?wr\s*wb|asw)/i.test(q)) {
+    return (
+      'Waalaikumussalam warahmatullahi wabarakatuh. Ada informasi resmi DUWD yang bisa saya bantu? Ketik *' +
+      kw +
+      '* diikuti pertanyaan Anda.'
+    );
+  }
+  if (/^(selamat\s+(pagi|siang|sore|malam)|pagi|siang|sore|malam)(\s+(bot|admin|duwd|semuanya|pak|bu|ustadz|ust))?$/i.test(q)) {
+    var timeWord = q.match(/(pagi|siang|sore|malam)/i);
+    var greet = timeWord ? 'Selamat ' + timeWord[1].toLowerCase() : 'Halo';
+    return greet + '. Ada informasi resmi DUWD yang ingin Anda tanyakan?';
+  }
+  if (/^(halo|hai|hello|hi|permisi|punten|p|tes|test|cek|ping)(\s+(bot|admin|duwd))?$/i.test(q)) {
+    return (
+      'Halo, DUWD - WA BOT aktif. Silakan kirim *' +
+      kw +
+      '* beserta pertanyaan Anda terkait informasi resmi DUWD.'
+    );
+  }
+  if (/\b(apa kabar|gimana kabar|bagaimana kabar|kabarnya|sehat)\b/i.test(q)) {
+    return 'Alhamdulillah, layanan DUWD - WA BOT siap membantu. Ada informasi resmi DUWD yang ingin Anda tanyakan hari ini?';
+  }
+  if (/\b(terima\s*kasih|makasih|thanks|thank you|syukron|jazakall?ah|jazakumull?ah)\b/i.test(q)) {
+    return 'Sama-sama, jazakumullahu khairan. Silakan hubungi kembali bila ada informasi DUWD lain yang dibutuhkan.';
+  }
+  if (/^(siapa\s+(kamu|anda)|kamu\s+siapa|ini\s+siapa|bot\s+apa)/i.test(q)) {
+    return (
+      'Saya *DUWD - WA BOT*, asisten informasi resmi Departemen Urusan Wilayah dan Daerah (DUWD). Ketik *' +
+      kw +
+      '* diikuti pertanyaan Anda.'
+    );
+  }
+  return null;
+}
+
+function answerFromKnowledgeBase_(ss, question, settings, policy, contextOpts) {
+  var opts = contextOpts && typeof contextOpts === 'object' ? contextOpts : {};
+  var triggerKw = String(settings.trigger_keyword || 'duwd-tanya').trim();
+  var smallTalkEnabled =
+    String(settings.smalltalk_enabled || 'true').toLowerCase() !== 'false';
+  var cacheEnabled =
+    String(settings.answer_cache_enabled || 'true').toLowerCase() !== 'false';
+  var memoryEnabled =
+    String(settings.followup_memory_enabled || 'true').toLowerCase() !== 'false';
+
+  // 1. Cek sapaan / percakapan umum sopan (0 token AI, langsung balas sopan)
+  if (smallTalkEnabled) {
+    var smallTalkReply = tryBuildPoliteSmallTalkReply_(question, triggerKw);
+    if (smallTalkReply) {
+      return {
+        answer: smallTalkReply,
+        citations: [],
+        matchedChunks: 0,
+        status: 'SENT',
+        usage: null,
+        isSmallTalk: true,
+        fromCache: false,
+      };
+    }
+  }
+
+  // 2. Muat memori percakapan singkat (2-3 giliran terakhir) bila diaktifkan
+  var followupHistory =
+    memoryEnabled && opts.memoryKey ? getChatFollowupHistory_(opts.memoryKey) : [];
+  var useFollowup = followupHistory.length > 0 && isLikelyFollowupQuestion_(question);
+
+  // 3. Cek Answer Cache Pintar (hanya jika bukan pertanyaan lanjutan yang bergantung riwayat chat)
+  if (cacheEnabled && !useFollowup) {
+    var cached = getCachedAnswer_(question, policy, settings);
+    if (cached && cached.answer) {
+      if (memoryEnabled && opts.memoryKey) {
+        appendChatFollowupHistory_(opts.memoryKey, question, cached.answer);
+      }
+      return {
+        answer: cached.answer,
+        citations: Array.isArray(cached.citations) ? cached.citations : [],
+        matchedChunks: Number(cached.matchedChunks) || 0,
+        status: cached.status || 'SENT',
+        usage: null,
+        fromCache: true,
+        isSmallTalk: false,
+      };
+    }
+  }
+
   var docsSheet = ensureSheetHeaders_(ss, SHEET_NAMES.DOCUMENTS, SHEET_SCHEMAS.Documents);
   var indexSheet = ensureSheetHeaders_(ss, SHEET_NAMES.INDEX, SHEET_SCHEMAS.DocumentsIndex);
 
@@ -2225,14 +3019,23 @@ function answerFromKnowledgeBase_(ss, question, settings, policy) {
       matchedChunks: 0,
       status: 'NOT_FOUND',
       usage: null,
+      fromCache: false,
+      isSmallTalk: false,
     };
+  }
+
+  // Jika pertanyaan merupakan follow-up, gabungkan konteks pertanyaan sebelumnya ke pencarian dokumen
+  var retrievalQuery = question;
+  if (useFollowup) {
+    var lastTurn = followupHistory[followupHistory.length - 1];
+    retrievalQuery = String(lastTurn.q || '') + ' ' + question;
   }
 
   var maxChunks =
     policy && policy.maxChunks
       ? policy.maxChunks
       : Math.max(4, Math.min(35, parseInt(settings.max_context_chunks || '18', 10) || 18));
-  var selectedChunks = selectRelevantCrossDocumentChunks_(allChunks, question, maxChunks);
+  var selectedChunks = selectRelevantCrossDocumentChunks_(allChunks, retrievalQuery, maxChunks);
 
   if (selectedChunks.length === 0) {
     return {
@@ -2241,6 +3044,8 @@ function answerFromKnowledgeBase_(ss, question, settings, policy) {
       matchedChunks: 0,
       status: 'NOT_FOUND',
       usage: null,
+      fromCache: false,
+      isSmallTalk: false,
     };
   }
 
@@ -2295,16 +3100,22 @@ function answerFromKnowledgeBase_(ss, question, settings, policy) {
       'Jawab seminimal mungkin kata agar sangat hemat kuota, langsung ke inti tanpa kata pengantar/basa-basi (contoh: jika ditanya "Berapa jumlah program kerja di DUWD?", cukup jawab "Jumlah program kerja di DUWD adalah 37."). Hanya tampilkan daftar/rincian lengkap bila pertanyaan memang memintanya.';
   }
 
+  var smallTalkPromptRule = smallTalkEnabled
+    ? '3. SAPAAN & INFORMASI DI LUAR ARSIP: Jika pesan murni berisi sapaan sopan atau basa-basi umum (salam, terima kasih, menanyakan kabar), balas singkat dan sopan tanpa bagian *Sumber:*. Namun jika menanyakan fakta, data, jadwal, kebijakan, atau informasi organisasi yang TIDAK ada pada SUMBER RESMI DUWD, jawab tegas persis: "' +
+      notFoundMsg +
+      '" (dilarang mengarang).'
+    : '3. JIKA TIDAK DITEMUKAN: Jawab tegas persis: "' + notFoundMsg + '"';
+
   var extraInstruction = String(settings.system_instruction_extra || '').trim();
   var systemPrompt = [
     'Anda adalah "DUWD - WA BOT", asisten informasi resmi Departemen Urusan Wilayah dan Daerah (DUWD).',
     '',
     'ATURAN MUTLAK:',
-    '1. SUMBER TUNGGAL: Jawab HANYA berdasarkan teks "SUMBER RESMI DUWD". Dilarang keras mengarang data di luar sumber.',
+    '1. SUMBER TUNGGAL: Untuk segala fakta, angka, nama, jadwal, dan kebijakan, jawab HANYA berdasarkan teks "SUMBER RESMI DUWD". Dilarang keras mengarang data di luar sumber.',
     '2. GABUNGKAN LINTAS SUMBER: Jika relevan dengan 2+ sumber, gabungkan informasinya secara ringkas dan utuh.',
-    '3. JIKA TIDAK DITEMUKAN: Jawab tegas persis: "' + notFoundMsg + '"',
+    smallTalkPromptRule,
     '4. SUPER HEMAT KATA & TANPA PENGANTAR: ' + wordLimitGuidance + ' Dilarang mengawali jawaban dengan "Berdasarkan data...", "Baik, berikut...", atau basa-basi lainnya—langsung jawab intinya.',
-    '5. SITASI RINGKAS: Di baris terakhir cukup tulis:',
+    '5. SITASI RINGKAS: Bila jawaban bersumber dari dokumen, di baris terakhir cukup tulis:',
     '   *Sumber:*',
     '   • [Tulis persis "Nama Sumber" yang dipakai; cukup 1 baris per dokumen, JANGAN pernah menyebut nomor baris, nama tab, atau nama sheet].',
     '6. FORMAT WHATSAPP BERSIH: Gunakan *teks* (1 bintang) untuk tebal, _teks_ untuk miring, dan • untuk poin. DILARANG memakai **bintang ganda**, # heading, atau - / * sebagai bullet. Tanpa emoticon kecuali benar-benar perlu.',
@@ -2315,14 +3126,27 @@ function answerFromKnowledgeBase_(ss, question, settings, policy) {
     systemPrompt.push('CATATAN TAMBAHAN DUWD: ' + extraInstruction);
   }
 
+  var followupBlock = '';
+  if (useFollowup && followupHistory.length > 0) {
+    followupBlock =
+      'RIWAYAT PERCAKAPAN SINGKAT SEBELUMNYA (untuk memahami rujukan lanjutan saja, fakta tetap wajib dari SUMBER RESMI DUWD):\n' +
+      followupHistory
+        .map(function (h, i) {
+          return (i + 1) + '. Penanya: ' + h.q + '\n   Bot: ' + h.a;
+        })
+        .join('\n') +
+      '\n\n';
+  }
+
   var userPrompt =
+    followupBlock +
     'PERTANYAAN:\n' +
     question +
     '\n\n' +
     'SUMBER RESMI DUWD:\n' +
     contextBlocks +
     '\n\n' +
-    'Langsung jawab inti pertanyaan sehemat kata mungkin tanpa kata pengantar, format rapi WhatsApp, dan akhiri dengan *Sumber:* (cukup nama sumber saja).';
+    'Langsung jawab inti pertanyaan sehemat kata mungkin tanpa kata pengantar, format rapi WhatsApp, dan akhiri dengan *Sumber:* bila merujuk dokumen (cukup nama sumber saja).';
 
   var modelName = (settings.gemini_model || 'gemini-2.5-flash').trim();
   var maxOutTokens = policy && policy.maxOutputTokens ? policy.maxOutputTokens : 2048;
@@ -2338,7 +3162,8 @@ function answerFromKnowledgeBase_(ss, question, settings, policy) {
       uniqueCitations.push(label);
     }
   });
-  if (uniqueCitations.length === 0) {
+  var hasSourceHeader = answerText.indexOf('*Sumber:*') !== -1;
+  if (uniqueCitations.length === 0 && hasSourceHeader) {
     selectedChunks.slice(0, 5).forEach(function (c) {
       var label = formatCleanCitationLabel_(c, activeDocMap[String(c.doc_id)]);
       if (!seenCit[label]) {
@@ -2353,7 +3178,7 @@ function answerFromKnowledgeBase_(ss, question, settings, policy) {
     answerText.toLowerCase().indexOf('tidak terdapat dalam dokumen') !== -1 ||
     answerText.toLowerCase().indexOf('belum tersedia pada arsip resmi duwd') !== -1;
 
-  return {
+  var resultObj = {
     answer: answerText,
     citations: isNotFound ? [] : uniqueCitations,
     matchedChunks: selectedChunks.length,
@@ -2366,7 +3191,26 @@ function answerFromKnowledgeBase_(ss, question, settings, policy) {
       keyLabel: geminiRes.keyLabel,
       keyMasked: geminiRes.keyMasked,
     },
+    fromCache: false,
+    isSmallTalk: false,
   };
+
+  // Simpan ke memori percakapan singkat & Answer Cache bila jawaban valid
+  if (!isNotFound && answerText) {
+    if (memoryEnabled && opts.memoryKey) {
+      appendChatFollowupHistory_(opts.memoryKey, question, answerText);
+    }
+    if (cacheEnabled && !useFollowup) {
+      saveCachedAnswer_(question, policy, settings, {
+        answer: resultObj.answer,
+        citations: resultObj.citations,
+        matchedChunks: resultObj.matchedChunks,
+        status: resultObj.status,
+      });
+    }
+  }
+
+  return resultObj;
 }
 
 /**
@@ -2499,31 +3343,37 @@ function handleAdminAction_(payload, queryParams) {
 
   if (action === 'uploadDocument') {
     var docRes = handleDocumentUpload_(ss, payload);
+    bumpKnowledgeBaseVersion_();
     return jsonResponse_({ ok: true, data: docRes, dashboard: buildDashboardPayload_(ss) });
   }
 
   if (action === 'linkGoogleSheet' || action === 'linkExternalSource') {
     var linkRes = handleLinkExternalSource_(ss, payload);
+    bumpKnowledgeBaseVersion_();
     return jsonResponse_({ ok: true, data: linkRes, dashboard: buildDashboardPayload_(ss) });
   }
 
   if (action === 'syncGoogleSheet') {
     var syncRes = handleSyncGoogleSheet_(ss, payload.doc_id);
+    bumpKnowledgeBaseVersion_();
     return jsonResponse_({ ok: true, data: syncRes, dashboard: buildDashboardPayload_(ss) });
   }
 
   if (action === 'updateDocument') {
     var updRes = handleUpdateDocument_(ss, payload);
+    bumpKnowledgeBaseVersion_();
     return jsonResponse_({ ok: true, data: updRes, dashboard: buildDashboardPayload_(ss) });
   }
 
   if (action === 'toggleDocumentStatus') {
     var toggleRes = handleToggleDocumentStatus_(ss, payload.doc_id, payload.status);
+    bumpKnowledgeBaseVersion_();
     return jsonResponse_({ ok: true, data: toggleRes, dashboard: buildDashboardPayload_(ss) });
   }
 
   if (action === 'deleteDocument') {
     var delRes = handleDeleteDocument_(ss, payload.doc_id, Boolean(payload.trashDriveFile));
+    bumpKnowledgeBaseVersion_();
     return jsonResponse_({ ok: true, data: delRes, dashboard: buildDashboardPayload_(ss) });
   }
 
@@ -2607,9 +3457,13 @@ function handleAdminAction_(payload, queryParams) {
         '\nWaktu: ' +
         formatWita_(new Date()) +
         '\n\nPengiriman pesan WhatsApp ke Grup Admin berhasil aktif.';
-    var sendTest = sendMiposMessage_(settingsTest, groupId, textToSend, groupId.indexOf('@g.us') !== -1);
+    var sendTest = sendMiposMessage_(settingsTest, groupId, textToSend, groupId.indexOf('@g.us') !== -1, {
+      isPriority: true,
+    });
     if (!sendTest.ok) {
-      throw new Error('Gagal mengirim tes ke MiPOS: ' + sendTest.error);
+      throw new Error(
+        'Gagal mengirim tes ke ' + getActiveWaProviderLabel_(settingsTest) + ': ' + sendTest.error
+      );
     }
     if (!sendTest.skippedDuplicate) {
       recordWaSentQuota_(ss, settingsTest.gemini_model || 'gemini-2.5-flash', 1);
@@ -2619,7 +3473,14 @@ function handleAdminAction_(payload, queryParams) {
       data: {
         sent: true,
         target: groupId,
-        detail: 'Pesan tes berhasil dikirim ke ' + groupName + ' (' + groupId + ').',
+        detail:
+          'Pesan tes berhasil dikirim via ' +
+          getActiveWaProviderLabel_(settingsTest) +
+          ' ke ' +
+          groupName +
+          ' (' +
+          groupId +
+          ').',
       },
     });
   }
@@ -2647,6 +3508,66 @@ function handleAdminAction_(payload, queryParams) {
   if (action === 'deleteApiKey') {
     var deletedKey = handleDeleteApiKey_(ss, payload.key_id);
     return jsonResponse_({ ok: true, data: deletedKey, dashboard: buildDashboardPayload_(ss) });
+  }
+
+  if (action === 'saveGatewaySecret') {
+    var prov = String(payload.provider || 'wapisender').trim().toLowerCase();
+    var secretVal = String(payload.apiKey || '').trim();
+    if (!secretVal || secretVal.length < 8) {
+      throw new Error('API Key gateway terlalu pendek atau kosong.');
+    }
+    var propName = prov === 'rechat' || prov === 'mipos' ? 'MIPOS_API_KEY' : 'WAPISENDER_API_KEY';
+    PropertiesService.getScriptProperties().setProperty(propName, secretVal);
+    return jsonResponse_({
+      ok: true,
+      data: {
+        provider: prov === 'rechat' || prov === 'mipos' ? 'rechat' : 'wapisender',
+        saved: true,
+        masked: maskSecretToken_(secretVal),
+      },
+      dashboard: buildDashboardPayload_(ss),
+    });
+  }
+
+  if (action === 'fetchWapisenderGroups') {
+    var settingsGrp = getSettingsMap_(ss);
+    if (payload.deviceKey) {
+      settingsGrp.wapisender_device_key = String(payload.deviceKey).trim();
+    }
+    if (payload.baseUrl) {
+      settingsGrp.wapisender_base_url = String(payload.baseUrl).trim();
+    }
+    var groupsList = fetchWapisenderGroups_(settingsGrp);
+    return jsonResponse_({
+      ok: true,
+      data: {
+        groups: groupsList,
+        total: groupsList.length,
+      },
+    });
+  }
+
+  if (action === 'getWapisenderDeviceInfo') {
+    var settingsDev = getSettingsMap_(ss);
+    if (payload.deviceKey) {
+      settingsDev.wapisender_device_key = String(payload.deviceKey).trim();
+    }
+    if (payload.baseUrl) {
+      settingsDev.wapisender_base_url = String(payload.baseUrl).trim();
+    }
+    var devInfo = getWapisenderDeviceInfo_(settingsDev);
+    return jsonResponse_({
+      ok: true,
+      data: devInfo,
+    });
+  }
+
+  if (action === 'clearAnswerCache') {
+    var newVer = bumpKnowledgeBaseVersion_();
+    return jsonResponse_({
+      ok: true,
+      data: { cleared: true, version: newVer },
+    });
   }
 
   throw new Error('Aksi tidak dikenali: ' + action);
@@ -2765,6 +3686,7 @@ function buildDashboardPayload_(ss) {
     lastStatusWebhook: loadStatusWebhookTrace_(),
     apiKeys: apiKeyPoolState.keys,
     apiKeyPool: apiKeyPoolState.summary,
+    gatewayStatus: buildGatewayStatusPayload_(settings),
   };
 }
 

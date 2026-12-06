@@ -1,4 +1,11 @@
-import type { BotSettings, DashboardPayload, DocumentRecord, DocumentStatus } from '../types';
+import type {
+  BotSettings,
+  DashboardPayload,
+  DocumentRecord,
+  DocumentStatus,
+  WapisenderDeviceInfo,
+  WapisenderGroupItem,
+} from '../types';
 
 const STORAGE_URL_KEY = 'duwd_tanya_gas_webapp_url';
 const STORAGE_FAVICON_KEY = 'duwd_tanya_site_favicon';
@@ -524,6 +531,78 @@ export async function deleteGeminiApiKey(
     key_id: keyId,
   });
   return res.dashboard || fetchDashboard(webAppUrl, adminToken);
+}
+
+export async function saveGatewayApiSecret(
+  webAppUrl: string,
+  adminToken: string,
+  provider: 'wapisender' | 'rechat',
+  apiKey: string
+): Promise<{
+  provider: 'wapisender' | 'rechat';
+  saved: boolean;
+  masked: string;
+  dashboard: DashboardPayload;
+}> {
+  const res = await postGasAction<{
+    provider: 'wapisender' | 'rechat';
+    saved: boolean;
+    masked: string;
+  }>(webAppUrl, adminToken, 'saveGatewaySecret', { provider, apiKey });
+  const dashboard = res.dashboard || (await fetchDashboard(webAppUrl, adminToken));
+  if (!res.data) {
+    throw new Error('Gagal menyimpan API Key gateway ke server.');
+  }
+  return { ...res.data, dashboard };
+}
+
+export async function fetchWapisenderGroups(
+  webAppUrl: string,
+  adminToken: string,
+  opts?: { deviceKey?: string; baseUrl?: string }
+): Promise<{ groups: WapisenderGroupItem[]; total: number }> {
+  const res = await postGasAction<{ groups: WapisenderGroupItem[]; total: number }>(
+    webAppUrl,
+    adminToken,
+    'fetchWapisenderGroups',
+    opts || {}
+  );
+  if (!res.data) {
+    throw new Error('Daftar grup Wapisender tidak dikembalikan oleh server.');
+  }
+  return res.data;
+}
+
+export async function fetchWapisenderDeviceInfo(
+  webAppUrl: string,
+  adminToken: string,
+  opts?: { deviceKey?: string; baseUrl?: string }
+): Promise<WapisenderDeviceInfo> {
+  const res = await postGasAction<WapisenderDeviceInfo>(
+    webAppUrl,
+    adminToken,
+    'getWapisenderDeviceInfo',
+    opts || {}
+  );
+  if (!res.data) {
+    throw new Error('Status perangkat Wapisender tidak dikembalikan oleh server.');
+  }
+  return res.data;
+}
+
+export async function clearBotAnswerCache(
+  webAppUrl: string,
+  adminToken: string
+): Promise<{ cleared: boolean; version: string }> {
+  const res = await postGasAction<{ cleared: boolean; version: string }>(
+    webAppUrl,
+    adminToken,
+    'clearAnswerCache'
+  );
+  if (!res.data) {
+    throw new Error('Gagal membersihkan cache jawaban.');
+  }
+  return res.data;
 }
 
 export function formatBytes(bytes: number): string {
