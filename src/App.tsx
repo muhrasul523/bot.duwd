@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FileCode2,
   FileText,
@@ -29,9 +29,14 @@ import { QuotaTab } from './components/QuotaTab';
 import { SettingsDeployTab } from './components/SettingsDeployTab';
 import {
   applyDocumentFavicon,
+  clearSavedAdminToken,
   fetchDashboard,
+  loadCachedDashboard,
+  loadSavedAdminToken,
   loadSavedFavicon,
   loadSavedWebAppUrl,
+  saveAdminToken,
+  saveCachedDashboard,
   saveFaviconLocally,
   saveWebAppUrl,
 } from './services/gasApi';
@@ -73,12 +78,26 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('overview');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const [connection, setConnection] = useState<ConnectionConfig>(() => ({
-    webAppUrl: loadSavedWebAppUrl(),
-    adminToken: '',
-    connected: false,
-  }));
-  const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
+  const [connection, setConnection] = useState<ConnectionConfig>(() => {
+    const savedUrl = loadSavedWebAppUrl();
+    const savedToken = loadSavedAdminToken();
+    const cachedDash = savedUrl && savedToken ? loadCachedDashboard() : null;
+    return {
+      webAppUrl: savedUrl,
+      adminToken: savedToken,
+      connected: Boolean(savedUrl && savedToken && cachedDash),
+      lastSyncedWita: cachedDash?.summary?.serverTimeWita,
+    };
+  });
+  const [dashboard, setDashboard] = useState<DashboardPayload | null>(() => {
+    const savedUrl = loadSavedWebAppUrl();
+    const savedToken = loadSavedAdminToken();
+    return savedUrl && savedToken ? loadCachedDashboard() : null;
+  });
+  const [autoConnecting, setAutoConnecting] = useState(() =>
+    Boolean(loadSavedWebAppUrl() && loadSavedAdminToken())
+  );
+  const didAutoConnectRef = useRef(false);
   const [loading, setLoading] = useState(false);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
   const [quickToken, setQuickToken] = useState('');
@@ -109,6 +128,11 @@ export default function App() {
     }
   }, [dashboard?.settings?.site_favicon_data]);
 
+  const handleDashboardUpdate = useCallback((next: DashboardPayload) => {
+    setDashboard(next);
+    saveCachedDashboard(next);
+  }, []);
+
   const handleSelectTab = useCallback((tab: AppTab) => {
     setActiveTab(tab);
     setMobileDrawerOpen(false);
@@ -129,53 +153,98 @@ export default function App() {
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
-  const handleConnect = useCallback(
-    async (webAppUrl: string, adminToken: string) => {
+  const connectWithCredentials = useCallback(
+    async (webAppUrl: string, adminToken: string, opts?: { silent?: boolean }) => {
+      const cleanUrl = webAppUrl.trim();
+      const cleanToken = adminToken.trim();
+      if (!cleanUrl || !cleanToken) return;
       setLoading(true);
       try {
-        const data = await fetchDashboard(webAppUrl, adminToken);
-        saveWebAppUrl(webAppUrl);
+        const data = await fetchDashboard(cleanUrl, cleanToken);
+        saveWebAppUrl(cleanUrl);
+        saveAdminToken(cleanToken);
+        saveCachedDashboard(data);
         setConnection({
-          webAppUrl: webAppUrl.trim(),
-          adminToken: adminToken.trim(),
+          webAppUrl: cleanUrl,
+          adminToken: cleanToken,
           connected: true,
           lastSyncedWita: data.summary.serverTimeWita,
         });
         setDashboard(data);
-        notify(
-          'success',
-          'Terhubung ke Google Apps Script',
-          `Spreadsheet "${data.summary.spreadsheetName}" berhasil dimuat.`
-        );
+        if (!opts?.silent) {
+          notify(
+            'success',
+            'Terhubung ke Google Apps Script',
+            `Spreadsheet "${data.summary.spreadsheetName}" berhasil dimuat.`
+          );
+        }
       } catch (err) {
-        notify(
-          'error',
-          'Koneksi ke Apps Script gagal',
-          err instanceof Error ? err.message : 'Periksa URL Web App dan ADMIN_TOKEN Anda.'
-        );
+        const errMsg = err instanceof Error ? err.message : 'Periksa URL Web App dan ADMIN_TOKEN Anda.';
+        const isInvalidToken = /token admin tidak valid|admin_token belum diatur/i.test(errMsg);
+        if (isInvalidToken) {
+          clearSavedAdminToken();
+          saveCachedDashboard(null);
+          setConnection((prev) => ({
+            ...prev,
+            adminToken: '',
+            connected: false,
+          }));
+          setDashboard(null);
+        }
+        if (!opts?.silent || isInvalidToken) {
+          notify(
+            'error',
+            isInvalidToken ? 'Token Admin tidak valid' : 'Koneksi ke Apps Script gagal',
+            errMsg
+          );
+        }
       } finally {
         setLoading(false);
+        setAutoConnecting(false);
       }
     },
     [notify]
   );
 
+  const handleConnect = useCallback(
+    async (webAppUrl: string, adminToken: string) => {
+      await connectWithCredentials(webAppUrl, adminToken, { silent: false });
+    },
+    [connectWithCredentials]
+  );
+
+  // Auto-login otomatis saat aplikasi web / PWA dibuka jika URL & Token sudah tersimpan di perangkat
+  useEffect(() => {
+    if (didAutoConnectRef.current) return;
+    didAutoConnectRef.current = true;
+    const savedUrl = loadSavedWebAppUrl();
+    const savedToken = loadSavedAdminToken();
+    if (savedUrl && savedToken) {
+      void connectWithCredentials(savedUrl, savedToken, { silent: true });
+    } else {
+      setAutoConnecting(false);
+    }
+  }, [connectWithCredentials]);
+
   const handleDisconnect = useCallback(() => {
+    clearSavedAdminToken();
+    saveCachedDashboard(null);
     setConnection((prev) => ({
       webAppUrl: prev.webAppUrl,
       adminToken: '',
       connected: false,
     }));
     setDashboard(null);
-    notify('info', 'Sesi koneksi diakhiri');
+    notify('info', 'Sesi koneksi diakhiri', 'Token tersimpan di perangkat ini telah dihapus.');
   }, [notify]);
 
   const handleRefresh = useCallback(async () => {
-    if (!connection.connected) return;
+    if (!connection.connected || !connection.webAppUrl || !connection.adminToken) return;
     setLoading(true);
     try {
       const data = await fetchDashboard(connection.webAppUrl, connection.adminToken);
       setDashboard(data);
+      saveCachedDashboard(data);
       setConnection((prev) => ({
         ...prev,
         lastSyncedWita: data.summary.serverTimeWita,
@@ -458,8 +527,9 @@ export default function App() {
             </div>
           )}
 
-          {/* Quick-Reconnect Bar: muncul bila URL GAS tersimpan & sesi terkunci setelah refresh */}
+          {/* Quick-Reconnect Bar: hanya muncul bila belum login dan sedang tidak auto-connecting */}
           {!connection.connected &&
+            !autoConnecting &&
             connection.webAppUrl &&
             activeTab !== 'settings' &&
             activeTab !== 'blueprints' && (
@@ -524,7 +594,7 @@ export default function App() {
               dashboard={dashboard}
               loading={loading}
               onRefresh={handleRefresh}
-              onDashboardUpdate={setDashboard}
+              onDashboardUpdate={handleDashboardUpdate}
               onNotify={notify}
               onNavigate={handleSelectTab}
             />
@@ -573,7 +643,7 @@ export default function App() {
               dashboard={dashboard}
               loading={loading}
               onRefresh={handleRefresh}
-              onDashboardUpdate={setDashboard}
+              onDashboardUpdate={handleDashboardUpdate}
               onNotify={notify}
               onNavigate={handleSelectTab}
             />
@@ -585,7 +655,7 @@ export default function App() {
               dashboard={dashboard}
               loading={loading}
               onRefresh={handleRefresh}
-              onDashboardUpdate={setDashboard}
+              onDashboardUpdate={handleDashboardUpdate}
               onNotify={notify}
               onNavigate={handleSelectTab}
             />
@@ -602,7 +672,7 @@ export default function App() {
               onConnect={handleConnect}
               onDisconnect={handleDisconnect}
               onRefresh={handleRefresh}
-              onDashboardUpdate={setDashboard}
+              onDashboardUpdate={handleDashboardUpdate}
               onNotify={notify}
             />
           )}

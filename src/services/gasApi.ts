@@ -11,6 +11,8 @@ import type {
 } from '../types';
 
 const STORAGE_URL_KEY = 'duwd_tanya_gas_webapp_url';
+const STORAGE_TOKEN_KEY = 'duwd_tanya_gas_admin_token_v1';
+const STORAGE_DASHBOARD_CACHE_KEY = 'duwd_tanya_dashboard_cache_v1';
 const STORAGE_FAVICON_KEY = 'duwd_tanya_site_favicon';
 
 const DEFAULT_FAVICON_SVG =
@@ -31,6 +33,58 @@ export function saveWebAppUrl(url: string): void {
       window.localStorage.setItem(STORAGE_URL_KEY, clean);
     } else {
       window.localStorage.removeItem(STORAGE_URL_KEY);
+    }
+  } catch {
+    // Ignore storage quota / private mode restrictions
+  }
+}
+
+export function loadSavedAdminToken(): string {
+  try {
+    return window.localStorage.getItem(STORAGE_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveAdminToken(token: string): void {
+  try {
+    const clean = token.trim();
+    if (clean) {
+      window.localStorage.setItem(STORAGE_TOKEN_KEY, clean);
+    } else {
+      window.localStorage.removeItem(STORAGE_TOKEN_KEY);
+    }
+  } catch {
+    // Ignore storage quota / private mode restrictions
+  }
+}
+
+export function clearSavedAdminToken(): void {
+  try {
+    window.localStorage.removeItem(STORAGE_TOKEN_KEY);
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+export function loadCachedDashboard(): DashboardPayload | null {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_DASHBOARD_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as DashboardPayload;
+    return parsed && parsed.summary ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedDashboard(data: DashboardPayload | null): void {
+  try {
+    if (data) {
+      window.localStorage.setItem(STORAGE_DASHBOARD_CACHE_KEY, JSON.stringify(data));
+    } else {
+      window.localStorage.removeItem(STORAGE_DASHBOARD_CACHE_KEY);
     }
   } catch {
     // Ignore storage quota / private mode restrictions

@@ -628,8 +628,9 @@ export function SettingsDeployTab({
                   Koneksi Layanan Google Apps Script
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Token Admin tidak disimpan di penyimpanan lokal browser demi keamanan — Anda dapat
-                  menyimpannya di Pengelola Sandi Chrome/Edge untuk isi otomatis 1 klik.
+                  Sesi login disimpan otomatis di perangkat ini agar aplikasi HP/PWA langsung masuk
+                  tanpa input ulang token setiap kali dibuka. Klik <strong>Putuskan Sesi</strong>{' '}
+                  kapan saja bila ingin keluar dari perangkat ini.
                 </p>
               </div>
               {connection.connected && (
