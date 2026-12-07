@@ -156,7 +156,7 @@ var DEFAULT_SETTINGS = [
   },
   {
     key: 'rate_limit_max_requests',
-    value: '5',
+    value: '15',
     description: 'Batas maksimal permintaan per pengirim/grup dalam satu jendela waktu.',
   },
   {
@@ -166,13 +166,13 @@ var DEFAULT_SETTINGS = [
   },
   {
     key: 'rate_limit_cooldown_seconds',
-    value: '15',
+    value: '3',
     description: 'Jeda minimal (detik) antar pertanyaan berturut-turut dari pengirim/grup yang sama.',
   },
   {
     key: 'rate_limit_message',
-    value: 'Mohon maaf, permintaan Anda terlalu cepat atau melebihi batas sementara. Silakan tunggu beberapa menit sebelum bertanya kembali.',
-    description: 'Pesan balasan WhatsApp saat batas frekuensi tercapai.',
+    value: '⏳ Mohon menunggu sebentar, silakan kirim pertanyaan kembali dalam {wait_time} agar semua pertanyaan dapat dijawab cepat dan tertib.',
+    description: 'Pesan balasan WhatsApp saat batas frekuensi tercapai ({wait_time} otomatis diganti estimasi detik/menit).',
   },
   {
     key: 'not_found_message',
@@ -181,7 +181,7 @@ var DEFAULT_SETTINGS = [
   },
   {
     key: 'max_context_chunks',
-    value: '18',
+    value: '22',
     description: 'Jumlah maksimal bagian dokumen relevan untuk Super Admin (lintas dokumen).',
   },
   {
@@ -331,12 +331,12 @@ var DEFAULT_SETTINGS = [
   },
   {
     key: 'admin_max_words',
-    value: '180',
-    description: 'Batas panduan jumlah kata jawaban untuk Admin / Pengurus DUWD.',
+    value: '600',
+    description: 'Batas panduan jumlah kata jawaban untuk Admin / Pengurus DUWD (leluasa untuk data lengkap dari sumber).',
   },
   {
     key: 'admin_max_requests',
-    value: '15',
+    value: '30',
     description: 'Batas maksimal permintaan per jendela waktu untuk Admin / Pengurus DUWD.',
   },
   {
@@ -346,37 +346,37 @@ var DEFAULT_SETTINGS = [
   },
   {
     key: 'admin_cooldown_seconds',
-    value: '5',
+    value: '2',
     description: 'Jeda minimal antar pertanyaan (detik) untuk Admin / Pengurus DUWD.',
   },
   {
     key: 'admin_max_chunks',
-    value: '14',
+    value: '18',
     description: 'Jumlah maksimal bagian dokumen konteks untuk Admin / Pengurus DUWD.',
   },
   {
     key: 'public_max_words',
-    value: '80',
-    description: 'Batas panduan jumlah kata jawaban untuk penanya Publik/Umum agar kuota hemat.',
+    value: '350',
+    description: 'Batas panduan jumlah kata jawaban untuk penanya Publik/Umum (cukup luas untuk data dari sumber).',
   },
   {
     key: 'public_max_requests',
-    value: '3',
+    value: '10',
     description: 'Batas maksimal permintaan per jendela waktu untuk penanya Publik/Umum.',
   },
   {
     key: 'public_window_minutes',
-    value: '10',
+    value: '5',
     description: 'Durasi jendela waktu pembatas (menit) untuk penanya Publik/Umum.',
   },
   {
     key: 'public_cooldown_seconds',
-    value: '20',
+    value: '3',
     description: 'Jeda minimal antar pertanyaan (detik) untuk penanya Publik/Umum.',
   },
   {
     key: 'public_max_chunks',
-    value: '8',
+    value: '12',
     description: 'Jumlah maksimal bagian dokumen konteks untuk penanya Publik/Umum.',
   },
   {
@@ -837,11 +837,29 @@ function getFastRoutingConfig_() {
     adminGroupId: (settings.admin_group_id || '').trim(),
     quotaKeywords: (settings.quota_check_keywords || 'cek kuota, status kuota, sisa kuota').trim(),
     botActive: String(settings.bot_active || 'true').toLowerCase() === 'true',
+    waProvider: getActiveWaProvider_(settings),
+    wapisenderBaseUrl: String(settings.wapisender_base_url || 'https://wapisender.id/api').trim(),
+    wapisenderDeviceKey: String(settings.wapisender_device_key || '').trim(),
+    wapisenderReactProcessing:
+      String(settings.wapisender_react_processing || 'true').toLowerCase() !== 'false',
+    wapisenderProcessingEmoji: String(settings.wapisender_processing_emoji || '⏳').trim() || '⏳',
+    wapisenderQuoteReply:
+      String(settings.wapisender_quote_reply || 'true').toLowerCase() !== 'false',
   };
   try {
     CacheService.getScriptCache().put('duwd_fast_routing_v1', JSON.stringify(cfg), 300);
   } catch (e2) {}
   return cfg;
+}
+
+function formatWaitDurationId_(totalSeconds) {
+  var sec = Math.max(1, Math.ceil(Number(totalSeconds) || 0));
+  if (sec < 60) {
+    return sec + ' detik';
+  }
+  var mins = Math.floor(sec / 60);
+  var rem = sec % 60;
+  return rem > 0 ? mins + ' menit ' + rem + ' detik' : mins + ' menit';
 }
 
 function isAdminGroupQuotaCommand_(msg, adminGroupId, quotaKeywordsRaw) {
@@ -1043,10 +1061,101 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
     });
   }
 
-  // 6. ANTREAN GLOBAL FIFO BERURUTAN: Walau beda orang & beda grup, tetap diproses satu per satu secara tertib
-  return withScriptLock_(28000, function () {
+  // 5B. REAKSI INSTAN (⏳) & DETEKSI ANTREAN REAL-TIME SEBELUM MENUNGGU LOCK
+  //     Agar penanya langsung melihat reaksi ⏳ seketika (bahkan jika ada antrean),
+  //     dan langsung menerima info perkiraan waktu tunggu bila sedang ada pertanyaan lain yang diproses!
+  var fastSenderJid =
+    msg.senderJid ||
+    (normalizeWaNumber_(msg.senderId) ? normalizeWaNumber_(msg.senderId) + '@s.whatsapp.net' : '');
+  var fastGatewaySettings = {
+    wa_provider: routing.waProvider || 'wapisender',
+    wapisender_base_url: routing.wapisenderBaseUrl || 'https://wapisender.id/api',
+    wapisender_device_key: routing.wapisenderDeviceKey || msg.deviceId || '',
+    wapisender_quote_reply: routing.wapisenderQuoteReply === false ? 'false' : 'true',
+    wapisender_simulate_typing: 'false',
+  };
+
+  var reactionSentAtMs = 0;
+  if (
+    !isQuotaCmd &&
+    extracted.matched &&
+    extracted.question &&
+    routing.botActive !== false &&
+    fastGatewaySettings.wa_provider === 'wapisender' &&
+    fastGatewaySettings.wapisender_device_key &&
+    routing.wapisenderReactProcessing !== false &&
+    msg.messageId &&
+    fastSenderJid
+  ) {
+    try {
+      var instantEmoji = routing.wapisenderProcessingEmoji || '⏳';
+      var instantReactRes = sendWapisenderReaction_(
+        fastGatewaySettings,
+        targetDestination,
+        msg.isGroup,
+        msg.messageId,
+        fastSenderJid,
+        instantEmoji
+      );
+      if (instantReactRes && instantReactRes.ok) {
+        reactionSentAtMs = Date.now();
+      }
+    } catch (instantReactErr) {}
+  }
+
+  // Pantau panjang antrean aktif di CacheService & akuisisi ScriptLock cepat (tryLock 500ms)
+  var queueCache = null;
+  var queueCount = 1;
+  try {
+    queueCache = CacheService.getScriptCache();
+    var prevQ = parseInt(queueCache.get('duwd_active_queue_count_v1') || '0', 10) || 0;
+    queueCount = Math.max(1, prevQ + 1);
+    queueCache.put('duwd_active_queue_count_v1', String(queueCount), 60);
+  } catch (qIncErr) {}
+
+  var scriptLock = LockService.getScriptLock();
+  var gotImmediateLock = false;
+  try {
+    gotImmediateLock = scriptLock.tryLock(500);
+  } catch (tryLockErr) {
+    gotImmediateLock = false;
+  }
+
+  if (!gotImmediateLock) {
+    // Ada pertanyaan lain yang sedang diproses -> kirim info estimasi waktu tunggu terlebih dahulu!
+    if (
+      !isQuotaCmd &&
+      extracted.matched &&
+      extracted.question &&
+      routing.botActive !== false &&
+      fastGatewaySettings.wa_provider === 'wapisender' &&
+      fastGatewaySettings.wapisender_device_key
+    ) {
+      try {
+        var estQueueSec = Math.max(6, Math.min(90, (queueCount - 1) * 6 + 6));
+        var estQueueText = formatWaitDurationId_(estQueueSec);
+        sendWapisenderMessage_(
+          fastGatewaySettings,
+          targetDestination,
+          '⏳ Mohon menunggu sebentar, saat ini ada antrean pertanyaan lain. Kami akan segera menjawab pertanyaan Anda dalam perkiraan ±' +
+            estQueueText +
+            '.',
+          msg.isGroup,
+          {
+            quotedId: msg.messageId,
+            quotedParticipant: fastSenderJid,
+            isPriority: true,
+            simulateTyping: false,
+          }
+        );
+      } catch (qNoticeErr) {}
+    }
+    scriptLock.waitLock(28000);
+  }
+
+  SCRIPT_LOCK_HELD_ = true;
+  try {
     var ss = getSpreadsheet_();
-    ensureAllSheets_(ss);
     var settings = getSettingsMap_(ss);
     // Auto-fallback Device Key Wapisender dari payload webhook masuk jika belum diisi di Settings
     if (!String(settings.wapisender_device_key || '').trim() && msg.deviceId) {
@@ -1083,6 +1192,11 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
 
     // Cek apakah layanan sedang aktif
     if (String(settings.bot_active || 'true').toLowerCase() !== 'true') {
+      if (reactionSentAtMs > 0 && msg.messageId && fastSenderJid) {
+        try {
+          sendWapisenderReaction_(settings, targetDestination, msg.isGroup, msg.messageId, fastSenderJid, '');
+        } catch (offClearErr) {}
+      }
       recordLastWebhookInfo_(ss, {
         timestamp_wita: formatWita_(new Date()),
         status: 'IGNORED_BOT_OFF',
@@ -1109,7 +1223,7 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
         ' Apa program prioritas DUWD 2027?';
       var helpSend = sendMiposMessage_(settings, targetDestination, helpReply, msg.isGroup, {
         quotedId: msg.messageId,
-        quotedParticipant: msg.senderJid,
+        quotedParticipant: fastSenderJid,
         isPriority: true,
       });
       if (helpSend.ok && !helpSend.skippedDuplicate) {
@@ -1150,12 +1264,22 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
         policy
       );
       if (!rateCheck.allowed) {
+        if (reactionSentAtMs > 0 && msg.messageId && fastSenderJid) {
+          try {
+            sendWapisenderReaction_(settings, targetDestination, msg.isGroup, msg.messageId, fastSenderJid, '');
+          } catch (rlClearErr) {}
+        }
+        var waitDurationLabel = formatWaitDurationId_(rateCheck.waitSeconds || 5);
+        var rawRlTemplate = String(settings.rate_limit_message || '').trim();
         var waitMsg =
-          settings.rate_limit_message ||
-          'Mohon maaf, permintaan Anda terlalu cepat. Silakan tunggu beberapa menit sebelum bertanya kembali.';
+          rawRlTemplate && rawRlTemplate.indexOf('{wait_time}') !== -1
+            ? rawRlTemplate.replace(/\{wait_time\}/gi, '*' + waitDurationLabel + '*')
+            : '⏳ Mohon menunggu sebentar, silakan kirim pertanyaan kembali dalam *' +
+              waitDurationLabel +
+              '* agar semua pertanyaan dapat kami jawab dengan cepat dan tertib.';
         var rlSend = sendMiposMessage_(settings, targetDestination, waitMsg, msg.isGroup, {
           quotedId: msg.messageId,
-          quotedParticipant: msg.senderJid,
+          quotedParticipant: fastSenderJid,
           isPriority: false,
         });
         if (rlSend.ok && !rlSend.skippedDuplicate) {
@@ -1206,25 +1330,16 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
     } else {
       isPriorityRole = policy.role === 'SUPER_ADMIN' || policy.role === 'ADMIN';
     }
-    var effectiveSenderJid =
-      msg.senderJid ||
-      (normalizeWaNumber_(msg.senderId) ? normalizeWaNumber_(msg.senderId) + '@s.whatsapp.net' : '');
+    var effectiveSenderJid = fastSenderJid;
     var replySendOptions = {
       quotedId: msg.messageId,
       quotedParticipant: effectiveSenderJid,
       isPriority: isPriorityRole,
     };
 
-    var smallTalkEnabledFast =
-      String(settings.smalltalk_enabled || 'true').toLowerCase() !== 'false';
-    var isInstantSmallTalk =
-      smallTalkEnabledFast && Boolean(tryBuildPoliteSmallTalkReply_(extracted.question, trigger));
-
-    // Opsional (khusus Wapisender): kirim reaksi singkat (misal ⏳) hanya untuk pertanyaan AI/dokumen
-    // (bukan sapaan instan 0-token) agar tidak bertabrakan dengan pengiriman balasan utama di Wapisender
-    var reactionSentAtMs = 0;
+    // Fallback: bila reaksi ⏳ belum sempat terkirim sebelum lock (misal device key baru terbaca dari Sheet), kirim sekarang!
     if (
-      !isInstantSmallTalk &&
+      reactionSentAtMs === 0 &&
       getActiveWaProvider_(settings) === 'wapisender' &&
       String(settings.wapisender_react_processing || 'true').toLowerCase() !== 'false' &&
       msg.messageId &&
@@ -1232,7 +1347,7 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
     ) {
       try {
         var procEmoji = String(settings.wapisender_processing_emoji || '⏳').trim() || '⏳';
-        sendWapisenderReaction_(
+        var fallbackReactRes = sendWapisenderReaction_(
           settings,
           targetDestination,
           msg.isGroup,
@@ -1240,7 +1355,9 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
           effectiveSenderJid,
           procEmoji
         );
-        reactionSentAtMs = Date.now();
+        if (fallbackReactRes && fallbackReactRes.ok) {
+          reactionSentAtMs = Date.now();
+        }
       } catch (reactErr) {}
     }
 
@@ -1381,13 +1498,13 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       return jsonResponse_({ ok: false, status: 'ERROR', error: errText });
     }
 
-    // 6D. Kirim balasan ke WhatsApp via Gateway Aktif (Wapisender / ReChat)
-    // Pastikan jeda minimal 2 detik setelah reaksi emoji (misal saat jawaban berasal dari cache) agar tidak kena HTTP 429
+    // 6D. Kirim balasan secepat mungkin ke WhatsApp via Gateway Aktif (Wapisender / ReChat)
+    // Jeda pengaman tipis 500ms hanya bila jawaban berasal dari cache/sapaan instan agar tidak tabrakan dengan reaksi ⏳
     if (reactionSentAtMs > 0) {
       var elapsedSinceReact = Date.now() - reactionSentAtMs;
-      if (elapsedSinceReact < 2200) {
+      if (elapsedSinceReact < 500) {
         try {
-          Utilities.sleep(2200 - elapsedSinceReact);
+          Utilities.sleep(500 - elapsedSinceReact);
         } catch (reactSleepErr) {}
       }
     }
@@ -1402,7 +1519,7 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
     }
 
-    // Ubah reaksi pada pesan PENANYA menjadi centang hijau (✅) setelah jawaban berhasil terkirim,
+    // Langsung ubah reaksi pada pesan PENANYA menjadi centang hijau (✅) segera setelah jawaban terkirim,
     // atau hapus reaksi ⏳ bila pengiriman gagal agar tidak menggantung.
     if (
       getActiveWaProvider_(settings) === 'wapisender' &&
@@ -1412,7 +1529,7 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
     ) {
       if (sendResult.ok) {
         try {
-          Utilities.sleep(1200);
+          Utilities.sleep(450);
           var doneReactRes = sendWapisenderReaction_(
             settings,
             targetDestination,
@@ -1439,7 +1556,7 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
         } catch (doneReactErr) {}
       } else if (reactionSentAtMs > 0) {
         try {
-          Utilities.sleep(1000);
+          Utilities.sleep(400);
           sendWapisenderReaction_(
             settings,
             targetDestination,
@@ -1519,12 +1636,14 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       if (lastTxUsage) {
         saveLastUsageTx_(lastTxUsage);
       }
-      // Hanya kirim notifikasi update kuota ke Grup Admin bila balasan utama berhasil terkirim
-      // dan beri jeda 3 detik untuk Wapisender agar tidak memicu batas concurrency / HTTP 429
-      if (sendResult.ok) {
+      if (
+        sendResult.ok &&
+        String(settings.quota_notify_enabled || 'true').toLowerCase() === 'true' &&
+        String(settings.admin_group_id || '').trim()
+      ) {
         if (getActiveWaProvider_(settings) === 'wapisender') {
           try {
-            Utilities.sleep(3000);
+            Utilities.sleep(900);
           } catch (sleepErr) {}
         }
         maybeNotifyAdminGroupQuota_(ss, settings, contextOrigin, lastTxUsage);
@@ -1538,7 +1657,18 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       citations: aiResult.citations,
       error: sendResult.ok ? '' : sendResult.error,
     });
-  });
+  } finally {
+    SCRIPT_LOCK_HELD_ = false;
+    try {
+      scriptLock.releaseLock();
+    } catch (relErr) {}
+    try {
+      if (queueCache) {
+        var curQ = parseInt(queueCache.get('duwd_active_queue_count_v1') || '1', 10) || 1;
+        queueCache.put('duwd_active_queue_count_v1', String(Math.max(0, curQ - 1)), 60);
+      }
+    } catch (qDecErr) {}
+  }
 }
 
 function buildPayloadKeysSummary_(payload) {
@@ -1662,6 +1792,21 @@ function normalizeMiposMessage_(payload) {
 
   var keyObj = data.key && typeof data.key === 'object' ? data.key : {};
   var baileysMsg = data.message && typeof data.message === 'object' ? data.message : null;
+  // Buka pembungkus pesan sementara (Disappearing Messages / ViewOnce / DocumentWithCaption) di grup WA!
+  if (baileysMsg) {
+    if (baileysMsg.ephemeralMessage && baileysMsg.ephemeralMessage.message) {
+      baileysMsg = baileysMsg.ephemeralMessage.message;
+    } else if (baileysMsg.viewOnceMessage && baileysMsg.viewOnceMessage.message) {
+      baileysMsg = baileysMsg.viewOnceMessage.message;
+    } else if (baileysMsg.viewOnceMessageV2 && baileysMsg.viewOnceMessageV2.message) {
+      baileysMsg = baileysMsg.viewOnceMessageV2.message;
+    } else if (
+      baileysMsg.documentWithCaptionMessage &&
+      baileysMsg.documentWithCaptionMessage.message
+    ) {
+      baileysMsg = baileysMsg.documentWithCaptionMessage.message;
+    }
+  }
 
   var text = '';
   if (typeof data.message === 'string') {
@@ -1713,9 +1858,16 @@ function normalizeMiposMessage_(payload) {
       '';
   }
 
-  // Deteksi otomatis nilai mana pun yang berakhiran @g.us di dalam keyObj / data / root
+  // Deteksi otomatis nilai mana pun yang berakhiran @g.us di dalam keyObj / data / nested group / chat / info / root
   var scannedGroupJid = '';
-  var scanTargets = [keyObj, data, root];
+  var scanTargets = [
+    keyObj,
+    data,
+    data.group && typeof data.group === 'object' ? data.group : null,
+    data.chat && typeof data.chat === 'object' ? data.chat : null,
+    data.info && typeof data.info === 'object' ? data.info : null,
+    root,
+  ];
   for (var sIdx = 0; sIdx < scanTargets.length && !scannedGroupJid; sIdx++) {
     var obj = scanTargets[sIdx];
     if (!obj || typeof obj !== 'object') continue;
@@ -1735,47 +1887,55 @@ function normalizeMiposMessage_(payload) {
       keyObj.remoteJid ||
       data.remoteJidAlt ||
       data.remoteJid ||
+      data.chat_jid ||
+      data.chatJid ||
       data.chat_id ||
       data.chatId ||
-      data.chatJid ||
-      data.chat_jid ||
+      data.group_jid ||
+      data.groupJid ||
       data.group_id ||
       data.groupId ||
-      data.groupJid ||
-      data.group_jid ||
       data.jid ||
-      data.group ||
-      data.chat ||
+      (typeof data.group === 'string' ? data.group : '') ||
+      (typeof data.chat === 'string' ? data.chat : '') ||
       root.group_id ||
       root.groupId ||
       root.chat_id ||
       ''
   ).trim();
 
-  // Prioritaskan field nomor telepon asli (*Pn / *Alt) untuk sesi WhatsApp @lid terbaru
+  // Prioritaskan field nomor telepon asli (*Pn / *Alt / sender_phone) agar pengirim di SEMUA grup terdeteksi tepat
   var phoneJidCandidate = String(
     keyObj.participantPn ||
       keyObj.senderPn ||
       keyObj.participantAlt ||
-      keyObj.remoteJidAlt ||
       data.participantPn ||
       data.senderPn ||
       data.participantAlt ||
-      data.remoteJidAlt ||
+      data.sender_phone ||
+      data.senderPhone ||
       data.phone ||
       data.number ||
       data.wa_number ||
       root.participantPn ||
       root.senderPn ||
+      root.sender_phone ||
       root.phone ||
       root.number ||
       ''
   ).trim();
 
+  // PENTING: Untuk pesan grup Wapisender, data.from sering berisi JID grup (@g.us),
+  // sedangkan pengirim asli ada di data.sender_jid / data.senderJid / data.participant / data.author!
   var rawParticipantOrFrom = String(
-    keyObj.participant ||
+    data.sender_jid ||
+      data.senderJid ||
+      keyObj.participant ||
       data.participant ||
+      data.author ||
       data.sender ||
+      root.sender_jid ||
+      root.senderJid ||
       data.from ||
       data.pengirim ||
       root.sender ||
@@ -1783,22 +1943,33 @@ function normalizeMiposMessage_(payload) {
       ''
   ).trim();
 
-  var senderRaw = phoneJidCandidate || rawParticipantOrFrom || remoteJid;
-
   var isGroup =
     parseBoolFlag_(data.isGroup || data.is_group || root.isGroup || root.is_group) ||
     Boolean(scannedGroupJid) ||
     remoteJid.indexOf('@g.us') !== -1 ||
+    String(data.from || '').indexOf('@g.us') !== -1 ||
     rawParticipantOrFrom.indexOf('@g.us') !== -1;
 
   var finalGroupId = isGroup
     ? scannedGroupJid ||
       (remoteJid.indexOf('@g.us') !== -1
         ? remoteJid
+        : String(data.from || '').indexOf('@g.us') !== -1
+        ? String(data.from || '').trim()
         : rawParticipantOrFrom.indexOf('@g.us') !== -1
         ? rawParticipantOrFrom
         : remoteJid || rawParticipantOrFrom)
     : '';
+
+  // Pastikan senderRaw tidak pernah berisi JID grup (@g.us) bila masih ada kandidat pengirim lain
+  var cleanParticipantCandidate =
+    rawParticipantOrFrom && rawParticipantOrFrom.indexOf('@g.us') === -1
+      ? rawParticipantOrFrom
+      : '';
+  var senderRaw =
+    (phoneJidCandidate && phoneJidCandidate.indexOf('@g.us') === -1 ? phoneJidCandidate : '') ||
+    cleanParticipantCandidate ||
+    (!isGroup ? remoteJid : '');
 
   var finalSenderId = stripWaJidDomain_(senderRaw);
   if (!finalSenderId && remoteJid && !isGroup) {
@@ -2138,7 +2309,7 @@ function loadAdminNumberMap_(settings) {
 function resolveSenderAccessPolicy_(ss, senderId, settings) {
   var restrictionEnabled =
     String(settings.access_restriction_enabled || 'true').toLowerCase() !== 'false';
-  var fullChunks = Math.max(4, Math.min(35, parseInt(settings.max_context_chunks || '18', 10) || 18));
+  var fullChunks = Math.max(4, Math.min(35, parseInt(settings.max_context_chunks || '22', 10) || 22));
 
   // Jika tombol pembatasan peran dinonaktifkan, semua penanya mendapat akses penuh tanpa batasan
   if (!restrictionEnabled) {
@@ -2147,7 +2318,7 @@ function resolveSenderAccessPolicy_(ss, senderId, settings) {
       label: 'Umum (Tanpa Batasan)',
       bypassRateLimit: true,
       maxWords: 0,
-      maxOutputTokens: 2560,
+      maxOutputTokens: 4096,
       maxChunks: fullChunks,
       maxReq: 9999,
       windowMin: 1,
@@ -2164,7 +2335,7 @@ function resolveSenderAccessPolicy_(ss, senderId, settings) {
       label: 'Super Admin',
       bypassRateLimit: true,
       maxWords: 0,
-      maxOutputTokens: 2560,
+      maxOutputTokens: 4096,
       maxChunks: fullChunks,
       maxReq: 9999,
       windowMin: 1,
@@ -2174,43 +2345,55 @@ function resolveSenderAccessPolicy_(ss, senderId, settings) {
 
   var adminMap = loadAdminNumberMap_(settings);
   if (normSender && adminMap[normSender]) {
-    var adminWords = Math.max(40, parseInt(settings.admin_max_words || '180', 10) || 180);
+    var rawAdminWords = parseInt(settings.admin_max_words || '600', 10) || 600;
+    // Naikkan otomatis bila masih memakai batas lama yang terlalu sempit (<= 180)
+    var adminWords = Math.max(250, rawAdminWords <= 180 ? 600 : rawAdminWords);
+    var rawAdminCooldown = parseInt(settings.admin_cooldown_seconds || '2', 10);
+    var adminCooldown = isNaN(rawAdminCooldown) ? 2 : Math.max(0, Math.min(rawAdminCooldown, 5));
     return {
       role: 'ADMIN',
       label: 'Admin DUWD',
       bypassRateLimit: false,
       maxWords: adminWords,
-      // Berikan ruang token aman (>= 1536) agar kalimat tidak pernah terpotong di tengah kata;
-      // kepatuhan jumlah kata dijaga rapi lewat instruksi prompt.
-      maxOutputTokens: Math.min(2560, Math.max(1536, Math.round(adminWords * 5))),
-      maxChunks: Math.max(4, Math.min(25, parseInt(settings.admin_max_chunks || '14', 10) || 14)),
-      maxReq: Math.max(1, parseInt(settings.admin_max_requests || '15', 10) || 15),
+      // Berikan ruang token lega (>= 2560 s/d 4096) agar data lengkap dari dokumen tidak pernah terpotong
+      maxOutputTokens: Math.min(4096, Math.max(2560, Math.round(adminWords * 6))),
+      maxChunks: Math.max(4, Math.min(35, parseInt(settings.admin_max_chunks || '18', 10) || 18)),
+      maxReq: Math.max(1, parseInt(settings.admin_max_requests || '30', 10) || 30),
       windowMin: Math.max(1, parseInt(settings.admin_window_minutes || '5', 10) || 5),
-      cooldownSec: Math.max(0, parseInt(settings.admin_cooldown_seconds || '5', 10) || 5),
+      cooldownSec: adminCooldown,
     };
   }
 
-  var pubWords = Math.max(30, parseInt(settings.public_max_words || '80', 10) || 80);
+  var rawPubWords = parseInt(settings.public_max_words || '350', 10) || 350;
+  // Naikkan otomatis bila masih memakai batas lama yang terlalu sempit (<= 100)
+  var pubWords = Math.max(200, rawPubWords <= 100 ? 350 : rawPubWords);
+  var rawPubCooldown = parseInt(
+    settings.public_cooldown_seconds || settings.rate_limit_cooldown_seconds || '3',
+    10
+  );
+  // Percepat jeda lama (15-25 dtk) menjadi responsif (default 3 dtk)
+  var pubCooldown = isNaN(rawPubCooldown)
+    ? 3
+    : rawPubCooldown >= 15
+    ? 3
+    : Math.max(0, rawPubCooldown);
   return {
     role: 'PUBLIC',
     label: 'Publik',
     bypassRateLimit: false,
     maxWords: pubWords,
-    // Ruang token aman (>= 1024) agar tidak terpotong di tengah kata pada Gemini 2.5/3 Flash
-    maxOutputTokens: Math.min(2048, Math.max(1024, Math.round(pubWords * 5))),
-    maxChunks: Math.max(4, Math.min(18, parseInt(settings.public_max_chunks || '8', 10) || 8)),
+    // Ruang token lega (>= 2048 s/d 3584) agar jawaban bersumber dokumen tampil utuh & lengkap
+    maxOutputTokens: Math.min(3584, Math.max(2048, Math.round(pubWords * 6))),
+    maxChunks: Math.max(4, Math.min(30, parseInt(settings.public_max_chunks || '12', 10) || 12)),
     maxReq: Math.max(
       1,
-      parseInt(settings.public_max_requests || settings.rate_limit_max_requests || '3', 10) || 3
+      parseInt(settings.public_max_requests || settings.rate_limit_max_requests || '10', 10) || 10
     ),
     windowMin: Math.max(
       1,
-      parseInt(settings.public_window_minutes || settings.rate_limit_window_minutes || '10', 10) || 10
+      parseInt(settings.public_window_minutes || settings.rate_limit_window_minutes || '5', 10) || 5
     ),
-    cooldownSec: Math.max(
-      0,
-      parseInt(settings.public_cooldown_seconds || settings.rate_limit_cooldown_seconds || '20', 10) || 20
-    ),
+    cooldownSec: pubCooldown,
   };
 }
 
@@ -2225,7 +2408,7 @@ function checkAndRecordRateLimit_(ss, actorKey, chatType, settings, policy) {
     var maxReq =
       policy && policy.maxReq
         ? policy.maxReq
-        : Math.max(1, parseInt(settings.rate_limit_max_requests || '5', 10) || 5);
+        : Math.max(1, parseInt(settings.rate_limit_max_requests || '15', 10) || 15);
     var windowMin =
       policy && policy.windowMin
         ? policy.windowMin
@@ -2233,7 +2416,7 @@ function checkAndRecordRateLimit_(ss, actorKey, chatType, settings, policy) {
     var cooldownSec =
       policy && policy.cooldownSec !== undefined
         ? policy.cooldownSec
-        : Math.max(0, parseInt(settings.rate_limit_cooldown_seconds || '15', 10) || 15);
+        : Math.max(0, parseInt(settings.rate_limit_cooldown_seconds || '3', 10) || 3);
 
     var nowMs = Date.now();
     var nowWita = formatWita_(new Date(nowMs));
@@ -2258,7 +2441,7 @@ function checkAndRecordRateLimit_(ss, actorKey, chatType, settings, policy) {
         last_request_wita: nowWita,
         blocked_count: 0,
       });
-      return { allowed: true, reason: '' };
+      return { allowed: true, reason: '', waitSeconds: 0 };
     }
 
     var windowStart = Number(found.window_start_ms) || 0;
@@ -2268,13 +2451,15 @@ function checkAndRecordRateLimit_(ss, actorKey, chatType, settings, policy) {
 
     // 1. Cek jeda minimum antar request (anti-spam cepat)
     if (cooldownMs > 0 && nowMs - lastReq < cooldownMs) {
+      var remainCooldownSec = Math.max(1, Math.ceil((cooldownMs - (nowMs - lastReq)) / 1000));
       updateRowByHeader_(sheet, found._rowNumber, {
         blocked_count: blockedCount + 1,
         last_request_wita: nowWita,
       });
       return {
         allowed: false,
-        reason: 'Jeda minimal ' + cooldownSec + ' detik belum tercapai.',
+        waitSeconds: remainCooldownSec,
+        reason: 'Jeda minimal ' + cooldownSec + ' detik (sisa ' + remainCooldownSec + ' detik).',
       };
     }
 
@@ -2286,18 +2471,27 @@ function checkAndRecordRateLimit_(ss, actorKey, chatType, settings, policy) {
         last_request_ms: nowMs,
         last_request_wita: nowWita,
       });
-      return { allowed: true, reason: '' };
+      return { allowed: true, reason: '', waitSeconds: 0 };
     }
 
     // 3. Cek apakah jumlah request dalam jendela waktu melebihi batas
     if (reqCount >= maxReq) {
+      var remainWindowSec = Math.max(1, Math.ceil((windowMs - (nowMs - windowStart)) / 1000));
       updateRowByHeader_(sheet, found._rowNumber, {
         blocked_count: blockedCount + 1,
         last_request_wita: nowWita,
       });
       return {
         allowed: false,
-        reason: 'Melebihi ' + maxReq + ' permintaan dalam ' + windowMin + ' menit.',
+        waitSeconds: remainWindowSec,
+        reason:
+          'Melebihi ' +
+          maxReq +
+          ' permintaan dalam ' +
+          windowMin +
+          ' menit (tunggu ' +
+          formatWaitDurationId_(remainWindowSec) +
+          ').',
       };
     }
 
@@ -2307,7 +2501,7 @@ function checkAndRecordRateLimit_(ss, actorKey, chatType, settings, policy) {
       last_request_ms: nowMs,
       last_request_wita: nowWita,
     });
-    return { allowed: true, reason: '' };
+    return { allowed: true, reason: '', waitSeconds: 0 };
   });
 }
 
@@ -4072,20 +4266,20 @@ function answerFromKnowledgeBase_(ss, question, settings, policy, contextOpts) {
   var wordLimitGuidance;
   if (isLowQuotaMode) {
     wordLimitGuidance =
-      'MODE SUPER HEMAT (KUOTA MENIPIS): Jawab sesingkat mungkin (langsung angka/fakta inti saja, tanpa kalimat pengantar atau penjelas panjang).' +
+      'MODE HEMAT (KUOTA MENIPIS): Jawab padat dan langsung ke inti fakta dari dokumen tanpa basa-basi panjang, namun tetap pastikan poin penting dari sumber tersampaikan utuh.' +
       (policy && policy.maxWords > 0
-        ? ' Tetap patuhi batas peran ' + policy.label + ' maksimal ' + policy.maxWords + ' kata dengan kalimat utuh.'
+        ? ' Panduan batas sekitar ' + policy.maxWords + ' kata dengan kalimat selesai utuh.'
         : '');
   } else if (policy && policy.maxWords > 0) {
     wordLimitGuidance =
-      'BATAS PERAN (' +
+      'KELENGKAPAN JAWABAN (' +
       policy.label +
-      '): Jawab sangat ringkas, langsung ke inti tanpa kata pengantar, maksimal sekitar ' +
+      '): Langsung jawab inti pertanyaan tanpa basa-basi pengantar. Bila data lengkap, rincian, daftar poin, jadwal, atau penjelasan tersedia pada SUMBER RESMI DUWD, sampaikan secara LENGKAP, JELAS, dan TERSTRUKTUR hingga batas longgar sekitar ' +
       policy.maxWords +
-      ' kata dan pastikan setiap kalimat selesai utuh (jangan terpotong).';
+      ' kata (jangan memotong informasi penting yang ada di sumber dan pastikan seluruh kalimat selesai utuh).';
   } else {
     wordLimitGuidance =
-      'Jawab seminimal mungkin kata agar sangat hemat kuota, langsung ke inti tanpa kata pengantar/basa-basi (contoh: jika ditanya "Berapa jumlah program kerja di DUWD?", cukup jawab "Jumlah program kerja di DUWD adalah 37."). Hanya tampilkan daftar/rincian lengkap bila pertanyaan memang memintanya.';
+      'Langsung jawab inti pertanyaan tanpa basa-basi pengantar. Jika data rinci, daftar poin, jadwal, atau penjelasan tersedia di SUMBER RESMI DUWD, sampaikan secara LENGKAP, RAPI, dan UTUH (jangan memangkas informasi penting dari dokumen). Jika pertanyaan hanya menanyakan satu angka/fakta singkat, jawab langsung dan jelas.';
   }
 
   var smallTalkPromptRule = smallTalkEnabled
@@ -4100,9 +4294,9 @@ function answerFromKnowledgeBase_(ss, question, settings, policy, contextOpts) {
     '',
     'ATURAN MUTLAK:',
     '1. SUMBER TUNGGAL: Untuk segala fakta, angka, nama, jadwal, dan kebijakan, jawab HANYA berdasarkan teks "SUMBER RESMI DUWD". Dilarang keras mengarang data di luar sumber.',
-    '2. GABUNGKAN LINTAS SUMBER: Jika relevan dengan 2+ sumber, gabungkan informasinya secara ringkas dan utuh.',
+    '2. GABUNGKAN LINTAS SUMBER: Jika relevan dengan 2+ sumber, gabungkan informasinya secara lengkap, rapi, dan utuh.',
     smallTalkPromptRule,
-    '4. SUPER HEMAT KATA & TANPA PENGANTAR: ' + wordLimitGuidance + ' Dilarang mengawali jawaban dengan "Berdasarkan data...", "Baik, berikut...", atau basa-basi lainnya—langsung jawab intinya.',
+    '4. JAWABAN LENGKAP & TANPA BASA-BASI: ' + wordLimitGuidance + ' Hindari kalimat pengantar bertele-tele seperti "Berdasarkan data yang saya miliki..."—langsung sajikan informasinya.',
     '5. SITASI RINGKAS: Bila jawaban bersumber dari dokumen, di baris terakhir cukup tulis:',
     '   *Sumber:*',
     '   • [Tulis persis "Nama Sumber" yang dipakai; cukup 1 baris per dokumen, JANGAN pernah menyebut nomor baris, nama tab, atau nama sheet].',
@@ -4134,10 +4328,10 @@ function answerFromKnowledgeBase_(ss, question, settings, policy, contextOpts) {
     'SUMBER RESMI DUWD:\n' +
     contextBlocks +
     '\n\n' +
-    'Langsung jawab inti pertanyaan sehemat kata mungkin tanpa kata pengantar, format rapi WhatsApp, dan akhiri dengan *Sumber:* bila merujuk dokumen (cukup nama sumber saja).';
+    'Langsung jawab pertanyaan secara lengkap, jelas, dan akurat berdasarkan SUMBER RESMI DUWD tanpa kata pengantar bertele-tele, format rapi WhatsApp, dan akhiri dengan *Sumber:* bila merujuk dokumen (cukup nama sumber saja).';
 
   var modelName = (settings.gemini_model || 'gemini-2.5-flash').trim();
-  var maxOutTokens = policy && policy.maxOutputTokens ? policy.maxOutputTokens : 2048;
+  var maxOutTokens = policy && policy.maxOutputTokens ? policy.maxOutputTokens : 3584;
   var geminiRes = callGeminiTextDetailed_(modelName, systemPrompt.join('\n'), userPrompt, maxOutTokens);
   var answerText = sanitizeWhatsAppMarkdown_(geminiRes.text);
 

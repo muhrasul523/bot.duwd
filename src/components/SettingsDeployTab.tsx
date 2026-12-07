@@ -75,14 +75,14 @@ const EMPTY_SETTINGS: BotSettings = {
   drive_folder_url: '',
   gemini_model: 'gemini-2.5-flash',
   gemini_fallback_model: '',
-  rate_limit_max_requests: '5',
+  rate_limit_max_requests: '15',
   rate_limit_window_minutes: '5',
-  rate_limit_cooldown_seconds: '15',
+  rate_limit_cooldown_seconds: '3',
   rate_limit_message:
-    'Mohon maaf, permintaan Anda terlalu cepat atau melebihi batas sementara. Silakan tunggu beberapa menit sebelum bertanya kembali menggunakan duwd-tanya.',
+    '⏳ Mohon menunggu sebentar, silakan kirim pertanyaan kembali dalam {wait_time} agar semua pertanyaan dapat dijawab cepat dan tertib.',
   not_found_message:
     'Mohon maaf, informasi yang Anda tanyakan tidak ditemukan dalam dokumen resmi DUWD yang aktif saat ini.',
-  max_context_chunks: '18',
+  max_context_chunks: '22',
   bot_active: 'true',
   wa_provider: 'wapisender',
   wapisender_base_url: 'https://wapisender.id/api',
@@ -113,16 +113,16 @@ const EMPTY_SETTINGS: BotSettings = {
   super_admin_numbers: '',
   admin_numbers: '',
   admin_directory_sheet_url: '',
-  admin_max_words: '180',
-  admin_max_requests: '10',
+  admin_max_words: '600',
+  admin_max_requests: '30',
   admin_window_minutes: '5',
-  admin_cooldown_seconds: '8',
-  admin_max_chunks: '14',
-  public_max_words: '90',
-  public_max_requests: '3',
-  public_window_minutes: '10',
-  public_cooldown_seconds: '25',
-  public_max_chunks: '8',
+  admin_cooldown_seconds: '2',
+  admin_max_chunks: '18',
+  public_max_words: '350',
+  public_max_requests: '10',
+  public_window_minutes: '5',
+  public_cooldown_seconds: '3',
+  public_max_chunks: '12',
 };
 
 export function SettingsDeployTab({
@@ -1363,6 +1363,11 @@ export function SettingsDeployTab({
                   onChange={(e) => setForm({ ...form, rate_limit_message: e.target.value })}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white/95 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30 focus:border-[#0071E3]"
                 />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Penanda <span className="font-mono text-slate-800">{'{wait_time}'}</span> otomatis
+                  diisi perkiraan sisa waktu tunggu (misal: <span className="font-mono">3 detik</span> atau{' '}
+                  <span className="font-mono">1 menit 15 detik</span>).
+                </p>
               </div>
             </div>
 
@@ -1435,10 +1440,45 @@ export function SettingsDeployTab({
                   : 'Mode Terbuka Tanpa Batasan (Klik untuk Aktifkan Batasan)'}
               </button>
             </div>
-            <p className="text-[11px] text-slate-500">
-              Setelah mengubah sakelar ini, klik tombol <strong>Simpan Pengaturan</strong> di bawah
-              agar langsung berlaku di WhatsApp.
-            </p>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-200/70">
+              <p className="text-[11px] text-slate-500">
+                Setelah mengubah sakelar atau preset ini, klik tombol{' '}
+                <strong>Simpan Pengaturan</strong> di bawah agar langsung berlaku di WhatsApp.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setForm({
+                    ...form,
+                    max_context_chunks: '22',
+                    rate_limit_max_requests: '15',
+                    rate_limit_window_minutes: '5',
+                    rate_limit_cooldown_seconds: '3',
+                    rate_limit_message:
+                      '⏳ Mohon menunggu sebentar, silakan kirim pertanyaan kembali dalam {wait_time} agar semua pertanyaan dapat dijawab cepat dan tertib.',
+                    admin_max_words: '600',
+                    admin_max_requests: '30',
+                    admin_window_minutes: '5',
+                    admin_cooldown_seconds: '2',
+                    admin_max_chunks: '18',
+                    public_max_words: '350',
+                    public_max_requests: '10',
+                    public_window_minutes: '5',
+                    public_cooldown_seconds: '3',
+                    public_max_chunks: '12',
+                  });
+                  onNotify(
+                    'info',
+                    'Preset Cepat & Jawaban Lengkap diisi',
+                    'Klik tombol Simpan Pengaturan di bagian bawah untuk menyimpan ke Google Sheets.'
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-xl border border-[#0071E3]/30 bg-[#0071E3]/[0.06] text-xs font-semibold text-[#0071E3] hover:bg-[#0071E3]/[0.12] whitespace-nowrap self-start sm:self-auto cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Terapkan Preset Cepat &amp; Jawaban Lengkap
+              </button>
+            </div>
           </section>
 
           {/* Tier 1: Super Admin */}
@@ -1551,9 +1591,9 @@ export function SettingsDeployTab({
                 </label>
                 <input
                   type="number"
-                  min={40}
-                  max={600}
-                  value={form.admin_max_words || '180'}
+                  min={60}
+                  max={2000}
+                  value={form.admin_max_words || '600'}
                   onChange={(e) => setForm({ ...form, admin_max_words: e.target.value })}
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 tabular-nums"
                 />
@@ -1565,8 +1605,8 @@ export function SettingsDeployTab({
                 <input
                   type="number"
                   min={1}
-                  max={100}
-                  value={form.admin_max_requests || '10'}
+                  max={200}
+                  value={form.admin_max_requests || '30'}
                   onChange={(e) => setForm({ ...form, admin_max_requests: e.target.value })}
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 tabular-nums"
                 />
@@ -1592,7 +1632,7 @@ export function SettingsDeployTab({
                   type="number"
                   min={0}
                   max={300}
-                  value={form.admin_cooldown_seconds || '8'}
+                  value={form.admin_cooldown_seconds || '2'}
                   onChange={(e) => setForm({ ...form, admin_cooldown_seconds: e.target.value })}
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 tabular-nums"
                 />
@@ -1604,8 +1644,8 @@ export function SettingsDeployTab({
                 <input
                   type="number"
                   min={4}
-                  max={30}
-                  value={form.admin_max_chunks || '14'}
+                  max={35}
+                  value={form.admin_max_chunks || '18'}
                   onChange={(e) => setForm({ ...form, admin_max_chunks: e.target.value })}
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 tabular-nums"
                 />
@@ -1617,11 +1657,11 @@ export function SettingsDeployTab({
           <section className="ios-surface rounded-3xl p-6 sm:p-7 space-y-5">
             <div>
               <h2 className="font-display text-lg font-bold text-slate-900">
-                3. Publik / Umum — Mode Hemat Kuota Ketat
+                3. Publik / Umum — Cepat &amp; Tetap Lengkap Sesuai Sumber
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Berlaku otomatis untuk semua nomor di luar Super Admin &amp; Pengurus DUWD agar
-                kuota harian tetap terjaga dari penyalahgunaan.
+                Berlaku otomatis untuk semua nomor di luar Super Admin &amp; Pengurus DUWD. Jika
+                data lengkap tersedia di sumber arsip, bot tetap menjawab utuh dengan jeda singkat.
               </p>
             </div>
 
@@ -1632,9 +1672,9 @@ export function SettingsDeployTab({
                 </label>
                 <input
                   type="number"
-                  min={30}
-                  max={300}
-                  value={form.public_max_words || '90'}
+                  min={50}
+                  max={1500}
+                  value={form.public_max_words || '350'}
                   onChange={(e) => setForm({ ...form, public_max_words: e.target.value })}
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 tabular-nums"
                 />
@@ -1646,8 +1686,8 @@ export function SettingsDeployTab({
                 <input
                   type="number"
                   min={1}
-                  max={30}
-                  value={form.public_max_requests || '3'}
+                  max={100}
+                  value={form.public_max_requests || '10'}
                   onChange={(e) => setForm({ ...form, public_max_requests: e.target.value })}
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 tabular-nums"
                 />
@@ -1660,7 +1700,7 @@ export function SettingsDeployTab({
                   type="number"
                   min={1}
                   max={120}
-                  value={form.public_window_minutes || '10'}
+                  value={form.public_window_minutes || '5'}
                   onChange={(e) => setForm({ ...form, public_window_minutes: e.target.value })}
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 tabular-nums"
                 />
@@ -1673,7 +1713,7 @@ export function SettingsDeployTab({
                   type="number"
                   min={0}
                   max={300}
-                  value={form.public_cooldown_seconds || '25'}
+                  value={form.public_cooldown_seconds || '3'}
                   onChange={(e) => setForm({ ...form, public_cooldown_seconds: e.target.value })}
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 tabular-nums"
                 />
@@ -1685,8 +1725,8 @@ export function SettingsDeployTab({
                 <input
                   type="number"
                   min={3}
-                  max={20}
-                  value={form.public_max_chunks || '8'}
+                  max={30}
+                  value={form.public_max_chunks || '12'}
                   onChange={(e) => setForm({ ...form, public_max_chunks: e.target.value })}
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-white/95 font-mono text-sm text-slate-900 tabular-nums"
                 />
