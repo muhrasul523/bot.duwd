@@ -166,8 +166,8 @@ var DEFAULT_SETTINGS = [
   },
   {
     key: 'rate_limit_cooldown_seconds',
-    value: '3',
-    description: 'Jeda minimal (detik) antar pertanyaan berturut-turut dari pengirim/grup yang sama.',
+    value: '0',
+    description: 'Jeda minimal (detik) antar pertanyaan berturut-turut dari pengirim/grup yang sama (0 = tanpa jeda).',
   },
   {
     key: 'rate_limit_message',
@@ -281,7 +281,7 @@ var DEFAULT_SETTINGS = [
   },
   {
     key: 'quota_daily_limit_tokens',
-    value: '250000',
+    value: '2000000',
     description: 'Target batas pemantauan kuota token harian PER API Key (otomatis dikalikan jumlah API Key aktif).',
   },
   {
@@ -311,8 +311,8 @@ var DEFAULT_SETTINGS = [
   },
   {
     key: 'access_restriction_enabled',
-    value: 'true',
-    description: 'Aktifkan pembatasan peran Admin & Publik (true) atau buka akses penuh untuk umum tanpa batasan (false).',
+    value: 'false',
+    description: 'Aktifkan pembatasan peran Admin & Publik (true) atau buka akses penuh untuk umum tanpa batasan & tanpa jeda (false).',
   },
   {
     key: 'super_admin_numbers',
@@ -336,7 +336,7 @@ var DEFAULT_SETTINGS = [
   },
   {
     key: 'admin_max_requests',
-    value: '30',
+    value: '100',
     description: 'Batas maksimal permintaan per jendela waktu untuk Admin / Pengurus DUWD.',
   },
   {
@@ -346,8 +346,8 @@ var DEFAULT_SETTINGS = [
   },
   {
     key: 'admin_cooldown_seconds',
-    value: '2',
-    description: 'Jeda minimal antar pertanyaan (detik) untuk Admin / Pengurus DUWD.',
+    value: '0',
+    description: 'Jeda minimal antar pertanyaan (detik) untuk Admin / Pengurus DUWD (0 = tanpa jeda).',
   },
   {
     key: 'admin_max_chunks',
@@ -361,7 +361,7 @@ var DEFAULT_SETTINGS = [
   },
   {
     key: 'public_max_requests',
-    value: '10',
+    value: '60',
     description: 'Batas maksimal permintaan per jendela waktu untuk penanya Publik/Umum.',
   },
   {
@@ -371,8 +371,8 @@ var DEFAULT_SETTINGS = [
   },
   {
     key: 'public_cooldown_seconds',
-    value: '3',
-    description: 'Jeda minimal antar pertanyaan (detik) untuk penanya Publik/Umum.',
+    value: '0',
+    description: 'Jeda minimal antar pertanyaan (detik) untuk penanya Publik/Umum (0 = tanpa jeda).',
   },
   {
     key: 'public_max_chunks',
@@ -1392,11 +1392,57 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
         } catch (errClearReact) {}
       }
       var errText = String(aiErr && aiErr.message ? aiErr.message : aiErr);
+      var isTempRateLimit = errText.indexOf('[TEMP_RATE_LIMIT]') !== -1;
       var isQuotaErr =
+        errText.indexOf('[DAILY_QUOTA_EXHAUSTED]') !== -1 ||
         errText.indexOf('429') !== -1 ||
         errText.toLowerCase().indexOf('kuota') !== -1 ||
         errText.toLowerCase().indexOf('quota') !== -1 ||
         errText.toLowerCase().indexOf('rate') !== -1;
+
+      if (isTempRateLimit) {
+        var tempBusyMsg =
+          '⏳ Mohon menunggu sebentar, layanan sedang menerima banyak pertanyaan bersamaan. Silakan kirim ulang pertanyaan Anda dalam *±30 detik*.';
+        var tempSend = sendMiposMessage_(
+          settings,
+          targetDestination,
+          tempBusyMsg,
+          msg.isGroup,
+          replySendOptions
+        );
+        if (tempSend.ok && !tempSend.skippedDuplicate) {
+          recordWaSentQuota_(ss, settings.gemini_model || 'gemini-2.5-flash', 1);
+        }
+        logChatInteraction_(ss, {
+          chat_type: msg.isGroup ? 'group' : 'private',
+          sender_id: msg.senderId,
+          sender_name: (msg.senderName || msg.senderId) + ' [' + policy.label + ']',
+          group_id: msg.groupId,
+          group_name: msg.groupName,
+          question: extracted.question,
+          answer: tempBusyMsg,
+          citations: '',
+          status: 'RATE_LIMITED',
+          response_ms: Date.now() - startMs,
+          error_detail: errText.slice(0, 400),
+        });
+        recordLastWebhookInfo_(ss, {
+          timestamp_wita: formatWita_(new Date()),
+          status: 'TEMP_RATE_LIMIT',
+          reason: 'Lonjakan RPM/TPM sementara (±30 dtk). Tidak menghentikan layanan harian.',
+          chat_type: msg.isGroup ? 'group' : 'private',
+          sender_id: msg.senderId,
+          sender_name: msg.senderName,
+          group_id: msg.groupId,
+          group_name: msg.groupName,
+          from_me: msg.fromMe,
+          text_preview: msg.text.slice(0, 120),
+          payload_keys: payloadKeys,
+          send_ok: tempSend.ok,
+          send_error: tempSend.error,
+        });
+        return jsonResponse_({ ok: true, status: 'TEMP_RATE_LIMIT' });
+      }
 
       if (isQuotaErr) {
         var resetWita = getNextGeminiResetWita_();
@@ -1433,7 +1479,7 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
         recordLastWebhookInfo_(ss, {
           timestamp_wita: formatWita_(new Date()),
           status: 'QUOTA_EXHAUSTED',
-          reason: 'Kuota harian habis. Pesan istirahat (reset ' + resetWita + ') dikirim ke penanya.',
+          reason: 'Kuota harian seluruh API Key habis. Pesan istirahat (reset ' + resetWita + ') dikirim ke penanya.',
           chat_type: msg.isGroup ? 'group' : 'private',
           sender_id: msg.senderId,
           sender_name: msg.senderName,
@@ -1454,7 +1500,7 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
             '*PERINGATAN KUOTA DUWD - WA BOT*\n' +
               '*Seluruh ' +
               exhaustedPool.activeKeys +
-              ' API Key aktif di pool sedang mencapai batas kuota (0 Ready).*\n' +
+              ' API Key aktif di pool sedang mencapai batas kuota harian (0 Ready).*\n' +
               '*Layanan sedang beristirahat sementara hingga sekitar ' +
               resetWita +
               ' atau tambahkan API Key cadangan baru di portal.*',
@@ -1499,12 +1545,12 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
     }
 
     // 6D. Kirim balasan secepat mungkin ke WhatsApp via Gateway Aktif (Wapisender / ReChat)
-    // Jeda pengaman tipis 500ms hanya bila jawaban berasal dari cache/sapaan instan agar tidak tabrakan dengan reaksi ⏳
+    // Jeda pengaman sangat tipis 150ms hanya bila jawaban berasal dari cache/sapaan instan
     if (reactionSentAtMs > 0) {
       var elapsedSinceReact = Date.now() - reactionSentAtMs;
-      if (elapsedSinceReact < 500) {
+      if (elapsedSinceReact < 150) {
         try {
-          Utilities.sleep(500 - elapsedSinceReact);
+          Utilities.sleep(150 - elapsedSinceReact);
         } catch (reactSleepErr) {}
       }
     }
@@ -1529,7 +1575,7 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
     ) {
       if (sendResult.ok) {
         try {
-          Utilities.sleep(450);
+          Utilities.sleep(200);
           var doneReactRes = sendWapisenderReaction_(
             settings,
             targetDestination,
@@ -1556,7 +1602,7 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
         } catch (doneReactErr) {}
       } else if (reactionSentAtMs > 0) {
         try {
-          Utilities.sleep(400);
+          Utilities.sleep(150);
           sendWapisenderReaction_(
             settings,
             targetDestination,
@@ -1643,7 +1689,7 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       ) {
         if (getActiveWaProvider_(settings) === 'wapisender') {
           try {
-            Utilities.sleep(900);
+            Utilities.sleep(250);
           } catch (sleepErr) {}
         }
         maybeNotifyAdminGroupQuota_(ss, settings, contextOrigin, lastTxUsage);
@@ -2348,17 +2394,18 @@ function resolveSenderAccessPolicy_(ss, senderId, settings) {
     var rawAdminWords = parseInt(settings.admin_max_words || '600', 10) || 600;
     // Naikkan otomatis bila masih memakai batas lama yang terlalu sempit (<= 180)
     var adminWords = Math.max(250, rawAdminWords <= 180 ? 600 : rawAdminWords);
-    var rawAdminCooldown = parseInt(settings.admin_cooldown_seconds || '2', 10);
-    var adminCooldown = isNaN(rawAdminCooldown) ? 2 : Math.max(0, Math.min(rawAdminCooldown, 5));
+    var rawAdminCooldown = parseInt(settings.admin_cooldown_seconds || '0', 10);
+    // Hilangkan jeda lama (>= 8 dtk) agar tidak menghambat kecepatan balas
+    var adminCooldown = isNaN(rawAdminCooldown) || rawAdminCooldown >= 8 ? 0 : Math.max(0, rawAdminCooldown);
     return {
       role: 'ADMIN',
       label: 'Admin DUWD',
-      bypassRateLimit: false,
+      bypassRateLimit: adminCooldown === 0 && (parseInt(settings.admin_max_requests || '100', 10) || 100) >= 100,
       maxWords: adminWords,
       // Berikan ruang token lega (>= 2560 s/d 4096) agar data lengkap dari dokumen tidak pernah terpotong
       maxOutputTokens: Math.min(4096, Math.max(2560, Math.round(adminWords * 6))),
       maxChunks: Math.max(4, Math.min(35, parseInt(settings.admin_max_chunks || '18', 10) || 18)),
-      maxReq: Math.max(1, parseInt(settings.admin_max_requests || '30', 10) || 30),
+      maxReq: Math.max(30, parseInt(settings.admin_max_requests || '100', 10) || 100),
       windowMin: Math.max(1, parseInt(settings.admin_window_minutes || '5', 10) || 5),
       cooldownSec: adminCooldown,
     };
@@ -2368,15 +2415,11 @@ function resolveSenderAccessPolicy_(ss, senderId, settings) {
   // Naikkan otomatis bila masih memakai batas lama yang terlalu sempit (<= 100)
   var pubWords = Math.max(200, rawPubWords <= 100 ? 350 : rawPubWords);
   var rawPubCooldown = parseInt(
-    settings.public_cooldown_seconds || settings.rate_limit_cooldown_seconds || '3',
+    settings.public_cooldown_seconds || settings.rate_limit_cooldown_seconds || '0',
     10
   );
-  // Percepat jeda lama (15-25 dtk) menjadi responsif (default 3 dtk)
-  var pubCooldown = isNaN(rawPubCooldown)
-    ? 3
-    : rawPubCooldown >= 15
-    ? 3
-    : Math.max(0, rawPubCooldown);
+  // Hilangkan jeda lama (>= 8 dtk) agar respon cepat tanpa menunggu lama
+  var pubCooldown = isNaN(rawPubCooldown) || rawPubCooldown >= 8 ? 0 : Math.max(0, rawPubCooldown);
   return {
     role: 'PUBLIC',
     label: 'Publik',
@@ -2386,8 +2429,8 @@ function resolveSenderAccessPolicy_(ss, senderId, settings) {
     maxOutputTokens: Math.min(3584, Math.max(2048, Math.round(pubWords * 6))),
     maxChunks: Math.max(4, Math.min(30, parseInt(settings.public_max_chunks || '12', 10) || 12)),
     maxReq: Math.max(
-      1,
-      parseInt(settings.public_max_requests || settings.rate_limit_max_requests || '10', 10) || 10
+      20,
+      parseInt(settings.public_max_requests || settings.rate_limit_max_requests || '60', 10) || 60
     ),
     windowMin: Math.max(
       1,
@@ -4246,22 +4289,61 @@ function answerFromKnowledgeBase_(ss, question, settings, policy, contextOpts) {
     }
   } catch (qCheckErr) {}
 
-  var contextBlocks = selectedChunks
-    .map(function (c, idx) {
-      var docMeta = activeDocMap[String(c.doc_id)];
-      var citationLabel = formatCleanCitationLabel_(c, docMeta);
-      return (
-        '--- SUMBER #' +
-        (idx + 1) +
-        ' ---\n' +
-        'Nama Sumber: ' +
-        citationLabel +
-        '\n' +
-        'Isi:\n' +
-        String(c.content_text || '').trim()
-      );
-    })
-    .join('\n\n');
+  // ANGGARAN KONTEKS SUPER HEMAT KUOTA & ANTI-TPM-429:
+  // Ekstrak HANYA baris/cuplikan yang relevan dari tiap potongan dokumen besar (hingga 45.000 karakter)
+  // sehingga 1 pertanyaan rata-rata hanya memakai ~2.000–7.000 token (bukan 280.000+ token!).
+  var qNormForExcerpt = normalizeText_(retrievalQuery);
+  var excerptTerms = tokenizeKeywords_(qNormForExcerpt);
+  var excerptPatterns = [];
+  var patMatches = qNormForExcerpt.match(/(?:pasal|ayat|bab|bagian|poin|tabel|slide|halaman)\s+[a-z0-9]+/g);
+  if (patMatches) {
+    patMatches.forEach(function (m) {
+      excerptPatterns.push(m.trim());
+    });
+  }
+
+  var maxTotalContextChars = isLowQuotaMode ? 14000 : 24000;
+  var remainingChars = maxTotalContextChars;
+  var contextBlockList = [];
+  var usedSelectedChunks = [];
+
+  for (var cIdx = 0; cIdx < selectedChunks.length; cIdx++) {
+    if (remainingChars < 350) break;
+    var chObj = selectedChunks[cIdx];
+    var docMeta = activeDocMap[String(chObj.doc_id)];
+    var citationLabel = formatCleanCitationLabel_(chObj, docMeta);
+    var chunksLeft = Math.max(1, selectedChunks.length - cIdx);
+    // Berikan porsi lebih besar untuk 3 potongan teratas yang paling relevan
+    var baseShare = Math.floor(remainingChars / chunksLeft);
+    var perChunkCap = Math.min(
+      remainingChars,
+      cIdx < 3 ? Math.max(baseShare, Math.min(4200, remainingChars)) : Math.max(1200, Math.min(2800, baseShare))
+    );
+    var focusedText = extractFocusedChunkExcerpt_(
+      String(chObj.content_text || '').trim(),
+      excerptTerms,
+      excerptPatterns,
+      perChunkCap
+    );
+    if (!focusedText) continue;
+    var blockText =
+      '--- SUMBER #' +
+      (contextBlockList.length + 1) +
+      ' ---\n' +
+      'Nama Sumber: ' +
+      citationLabel +
+      '\n' +
+      'Isi:\n' +
+      focusedText;
+    contextBlockList.push(blockText);
+    usedSelectedChunks.push(chObj);
+    remainingChars -= blockText.length;
+  }
+
+  var contextBlocks = contextBlockList.join('\n\n');
+  if (usedSelectedChunks.length > 0) {
+    selectedChunks = usedSelectedChunks;
+  }
 
   var wordLimitGuidance;
   if (isLowQuotaMode) {
@@ -4494,6 +4576,141 @@ function pickBalancedAcrossDocs_(scoredList, limit) {
     round++;
   }
   return selected;
+}
+
+/**
+ * Mengekstrak baris/paragraf yang paling relevan dari potongan dokumen/spreadsheet besar
+ * (hingga 45.000 karakter) agar prompt ke Gemini selalu ramping (~2.000–7.000 token),
+ * sangat hemat kuota, cepat dijawab, dan anti HTTP 429 TPM (250k tokens/menit),
+ * sambil tetap menjaga 100% baris header tabel & baris tetangga (±1) agar data tetap utuh.
+ */
+function extractFocusedChunkExcerpt_(rawText, terms, exactPatterns, maxChars) {
+  var text = String(rawText || '').trim();
+  if (!text) return '';
+  var budget = Math.max(400, Number(maxChars) || 3000);
+  if (text.length <= budget) {
+    return text;
+  }
+
+  var lines = text
+    .split(/\r?\n/)
+    .map(function (l) {
+      return l.trim();
+    })
+    .filter(function (l) {
+      return l.length > 0;
+    });
+
+  // Jika dokumen hanya berupa 1 paragraf raksasa tanpa newline, pecah per kalimat
+  if (lines.length <= 2) {
+    var sentences = text.split(/(?<=[.!?;])\s+/);
+    if (sentences.length > 3) {
+      lines = sentences;
+    } else {
+      return text.slice(0, budget);
+    }
+  }
+
+  // Hitung frekuensi istilah di dalam potongan ini agar kata spesifik (misal "mamasa") berbobot jauh lebih tinggi
+  var termDocFreq = {};
+  var validTerms = (terms || []).filter(function (t) {
+    return t && t.length >= 2;
+  });
+  var normLines = lines.map(function (l) {
+    return normalizeText_(l);
+  });
+  validTerms.forEach(function (t) {
+    var df = 0;
+    for (var i = 0; i < normLines.length; i++) {
+      if (normLines[i].indexOf(t) !== -1) df++;
+    }
+    termDocFreq[t] = df;
+  });
+
+  var scoredLines = [];
+  for (var idx = 0; idx < lines.length; idx++) {
+    var ln = normLines[idx];
+    var score = 0;
+    var matchedCount = 0;
+    if (exactPatterns && exactPatterns.length > 0) {
+      for (var p = 0; p < exactPatterns.length; p++) {
+        if (ln.indexOf(exactPatterns[p]) !== -1) score += 25;
+      }
+    }
+    for (var tIdx = 0; tIdx < validTerms.length; tIdx++) {
+      var term = validTerms[tIdx];
+      if (ln.indexOf(term) !== -1) {
+        matchedCount++;
+        var dfVal = termDocFreq[term] || 1;
+        // Bobot IDF sederhana: kata jarang (seperti nama daerah "mamasa") mendapat skor tinggi!
+        var idfBoost = Math.max(1.5, Math.min(12, Math.log((lines.length + 1) / dfVal) + 2));
+        score += idfBoost;
+      }
+    }
+    if (matchedCount > 1) {
+      score += matchedCount * 6;
+    }
+    if (score > 0) {
+      scoredLines.push({ idx: idx, score: score });
+    }
+  }
+
+  // Jika tidak ada baris spesifik yang cocok, kirim bagian pembuka dokumen saja sesuai budget
+  if (scoredLines.length === 0) {
+    return text.slice(0, budget);
+  }
+
+  scoredLines.sort(function (a, b) {
+    return b.score - a.score;
+  });
+
+  // Selalu simpan 2 baris pertama (judul sheet / nama kolom tabel) agar AI paham struktur kolom
+  var keepMap = {};
+  var usedLen = 0;
+  var headerMax = Math.min(2, lines.length);
+  for (var h = 0; h < headerMax; h++) {
+    var headerLine = lines[h].slice(0, 500);
+    if (usedLen + headerLine.length + 1 <= budget) {
+      keepMap[h] = headerLine;
+      usedLen += headerLine.length + 1;
+    }
+  }
+
+  // Ambil baris dengan skor tertinggi beserta ±1 baris tetangganya (menjaga kesatuan entri multi-baris)
+  for (var s = 0; s < scoredLines.length && usedLen < budget - 60; s++) {
+    var center = scoredLines[s].idx;
+    var cluster = [center, center + 1, center - 1];
+    for (var c = 0; c < cluster.length; c++) {
+      var targetIdx = cluster[c];
+      if (targetIdx < 0 || targetIdx >= lines.length) continue;
+      if (keepMap[targetIdx] !== undefined) continue;
+      var lineStr = lines[targetIdx];
+      if (lineStr.length > 700) {
+        lineStr = lineStr.slice(0, 700) + '…';
+      }
+      if (usedLen + lineStr.length + 2 > budget) continue;
+      keepMap[targetIdx] = lineStr;
+      usedLen += lineStr.length + 2;
+    }
+  }
+
+  var keptIndices = Object.keys(keepMap)
+    .map(function (k) {
+      return Number(k);
+    })
+    .sort(function (a, b) {
+      return a - b;
+    });
+
+  var out = [];
+  for (var k = 0; k < keptIndices.length; k++) {
+    var curIdx = keptIndices[k];
+    if (k > 0 && curIdx - keptIndices[k - 1] > 1) {
+      out.push('...');
+    }
+    out.push(keepMap[curIdx]);
+  }
+  return out.join('\n').slice(0, budget);
 }
 
 /**
@@ -6649,11 +6866,13 @@ function markApiKeyFailure_(ss, candidate, httpCode, errorBody) {
     lower.indexOf('resource_exhausted') !== -1 ||
     lower.indexOf('quota') !== -1 ||
     lower.indexOf('rate limit') !== -1;
+  // Hanya anggap habis kuota HARIAN bila Google eksplisit menyebut PerDay / daily (bukan RPM/TPM per menit!)
   var isDailyExhausted =
     isQuota &&
     (lower.indexOf('perday') !== -1 ||
       lower.indexOf('per_day') !== -1 ||
-      lower.indexOf('limit: 0') !== -1 ||
+      lower.indexOf('requests_per_day') !== -1 ||
+      lower.indexOf('generaterequestsperday') !== -1 ||
       lower.indexOf('daily') !== -1);
   var isInvalidKey =
     (httpCode === 400 || httpCode === 401 || httpCode === 403) &&
@@ -6671,11 +6890,11 @@ function markApiKeyFailure_(ss, candidate, httpCode, errorBody) {
     if (isDailyExhausted) {
       cooldownUntilMs = getNextGeminiResetDate_().getTime();
     } else {
-      // Rate limit sementara (RPM/TPM): jeda 5 menit agar bot langsung pindah ke kunci berikutnya
-      cooldownUntilMs = nowMs + 5 * 60 * 1000;
+      // Rate limit sementara per menit (RPM/TPM): cukup jeda singkat 35 detik (BUKAN 5 menit / bukan sampai besok!)
+      cooldownUntilMs = nowMs + 35 * 1000;
     }
   } else {
-    return;
+    return { isDailyExhausted: false, isTemporaryRateLimit: false, isInvalidKey: false };
   }
 
   var cooldownWita = cooldownUntilMs > 0 ? formatWita_(new Date(cooldownUntilMs)) : '';
@@ -6684,11 +6903,15 @@ function markApiKeyFailure_(ss, candidate, httpCode, errorBody) {
   if (candidate.isEnvFallback || !candidate.rowNumber) {
     if (cooldownUntilMs > 0) {
       try {
-        var ttlSec = Math.max(60, Math.min(21600, Math.round((cooldownUntilMs - nowMs) / 1000)));
+        var ttlSec = Math.max(30, Math.min(21600, Math.round((cooldownUntilMs - nowMs) / 1000)));
         CacheService.getScriptCache().put('duwd_env_key_cd_ms', String(cooldownUntilMs), ttlSec);
       } catch (e) {}
     }
-    return;
+    return {
+      isDailyExhausted: isDailyExhausted,
+      isTemporaryRateLimit: isQuota && !isDailyExhausted,
+      isInvalidKey: isInvalidKey,
+    };
   }
 
   withScriptLock_(10000, function () {
@@ -6708,6 +6931,12 @@ function markApiKeyFailure_(ss, candidate, httpCode, errorBody) {
       }
     }
   });
+
+  return {
+    isDailyExhausted: isDailyExhausted,
+    isTemporaryRateLimit: isQuota && !isDailyExhausted,
+    isInvalidKey: isInvalidKey,
+  };
 }
 
 function notifyAdminGroupKeyFailover_(ss, fromCandidate, toCandidate) {
@@ -6764,6 +6993,28 @@ function buildModelSpecificPayload_(basePayload, currentModel, optimizeThinking)
   return copy;
 }
 
+/**
+ * Memperkecil payload user prompt secara darurat bila Gemini membalas 429 TPM (token per menit)
+ * agar satu pertanyaan tidak meracuni seluruh 10 API Key di pool.
+ */
+function shrinkGeminiPayloadOnTpm_(payloadObj, maxPromptChars) {
+  var copy = JSON.parse(JSON.stringify(payloadObj || {}));
+  if (
+    copy.contents &&
+    copy.contents[0] &&
+    copy.contents[0].parts &&
+    copy.contents[0].parts[0] &&
+    typeof copy.contents[0].parts[0].text === 'string' &&
+    copy.contents[0].parts[0].text.length > maxPromptChars
+  ) {
+    var orig = copy.contents[0].parts[0].text;
+    copy.contents[0].parts[0].text =
+      orig.slice(0, maxPromptChars) +
+      '\n\n[Sebagian konteks dipadatkan otomatis demi kecepatan & hemat kuota. Jawab langsung dan akurat berdasarkan bagian sumber di atas.]';
+  }
+  return copy;
+}
+
 function executeGeminiRequest_(modelName, payloadObj) {
   return executeGeminiRequestDetailed_(modelName, payloadObj, false).text;
 }
@@ -6780,31 +7031,65 @@ function executeGeminiRequestDetailed_(modelName, payloadObj, optimizeThinking) 
     );
   }
 
-  // Prioritaskan seluruh API Key berstatus READY sesuai urutan prioritas (#1, #2, #3, ...)
+  var prevActiveMeta = loadActiveKeyMeta_();
+
+  // Prioritaskan seluruh API Key berstatus READY (#1, #2, ..., #10), mulai dari kunci terakhir yang terbukti lancar
+  // agar kunci sebelumnya yang baru limit tidak diulang-ulang setiap pesan (0 detik terbuang!).
+  // Jika semua sedang jeda cooldown, tetap uji ulang hingga 5 kunci dengan sisa jeda terpendek agar cepat pulih!
   var readyList = allCandidates.filter(function (c) {
     return c.isReady;
   });
-  var tryKeys = readyList.length > 0 ? readyList : allCandidates.slice(0, 3);
+  if (readyList.length > 1 && prevActiveMeta && prevActiveMeta.keyId) {
+    var startIdx = -1;
+    for (var rIdx = 0; rIdx < readyList.length; rIdx++) {
+      if (readyList[rIdx].keyId === prevActiveMeta.keyId) {
+        startIdx = rIdx;
+        break;
+      }
+    }
+    if (startIdx > 0) {
+      readyList = readyList.slice(startIdx).concat(readyList.slice(0, startIdx));
+    }
+  }
+  var cooldownFallback = allCandidates
+    .filter(function (c) {
+      return !c.isReady;
+    })
+    .sort(function (a, b) {
+      return (a.cooldownUntilMs || 0) - (b.cooldownUntilMs || 0);
+    })
+    .slice(0, 5);
+  var tryKeys = readyList.length > 0 ? readyList : cooldownFallback;
 
   var modelsToTry = buildModelFallbackChain_(modelName, settings.gemini_fallback_model || '');
-  var prevActiveMeta = loadActiveKeyMeta_();
+  var workingPayload = payloadObj;
+  var shrunkOnce = false;
   var lastErr = '';
   var firstFailedCandidate = null;
-  var triedCount = 0;
+  var triedKeysMap = {};
+  var invalidKeysMap = {};
+  var anyTemporaryRateLimit = false;
+  var allFailedDaily = true;
 
-  for (var kIdx = 0; kIdx < tryKeys.length; kIdx++) {
-    var cand = tryKeys[kIdx];
-    triedCount++;
-    var moveToNextKey = false;
+  // STRATEGI ROTASI SUPER CERDAS (Model-Tier Pass):
+  // Pass 1: Coba model utama (gemini-2.5-flash) di seluruh API Key siap (#1 -> #2 -> ... -> #10).
+  // Pass 2+: Jika seluruh API Key sedang padat/limit pada model utama, otomatis pindah ke model cadangan
+  //          berkuota terpisah (mis. gemini-2.5-flash-lite) di seluruh API Key!
+  for (var mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
+    var currentModel = modelsToTry[mIdx];
+    var isLastModel = mIdx === modelsToTry.length - 1;
 
-    for (var mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
-      var currentModel = modelsToTry[mIdx];
+    for (var kIdx = 0; kIdx < tryKeys.length; kIdx++) {
+      var cand = tryKeys[kIdx];
+      if (invalidKeysMap[cand.keyId]) continue;
+      triedKeysMap[cand.keyId] = true;
+
       var url =
         'https://generativelanguage.googleapis.com/v1beta/models/' +
         encodeURIComponent(currentModel) +
         ':generateContent';
 
-      var reqPayload = buildModelSpecificPayload_(payloadObj, currentModel, Boolean(optimizeThinking));
+      var reqPayload = buildModelSpecificPayload_(workingPayload, currentModel, Boolean(optimizeThinking));
       var resp = UrlFetchApp.fetch(url, {
         method: 'post',
         contentType: 'application/json',
@@ -6932,47 +7217,82 @@ function executeGeminiRequestDetailed_(modelName, payloadObj, optimizeThinking) 
           lowerBody.indexOf('permission_denied') !== -1 ||
           lowerBody.indexOf('api key expired') !== -1);
 
-      // Jika model tidak tersedia (404) atau model spesifik limit:0 pada proyek ini, coba model cadangan di key yang sama dulu
-      if (code === 404 || (code === 429 && lowerBody.indexOf('limit: 0') !== -1)) {
-        if (mIdx < modelsToTry.length - 1) {
-          continue;
-        }
-        // Semua model habis/limit:0 pada key ini -> tandai cooldown dan pindah ke API Key berikutnya
-        markApiKeyFailure_(ss, cand, 429, body);
-        if (!firstFailedCandidate) firstFailedCandidate = cand;
-        moveToNextKey = true;
+      // Model tidak ditemukan (404): langsung lompat ke model cadangan berikutnya tanpa menandai API Key rusak!
+      if (code === 404) {
+        allFailedDaily = false;
         break;
       }
 
-      // Jika kena 429 / quota / kunci tidak valid -> langsung catat status key ini dan rotasi ke API Key berikutnya!
-      if (isQuotaErr || isInvalidKeyErr) {
+      if (isInvalidKeyErr) {
+        invalidKeysMap[cand.keyId] = true;
         markApiKeyFailure_(ss, cand, code, body);
         if (!firstFailedCandidate) firstFailedCandidate = cand;
-        moveToNextKey = true;
-        break;
+        continue;
       }
 
-      // Jika server error sementara (5xx), coba model cadangan atau key berikutnya
+      if (isQuotaErr) {
+        if (!firstFailedCandidate) firstFailedCandidate = cand;
+        // Jika 429 disebabkan ukuran token/TPM, segera padatkan prompt agar API Key berikutnya langsung berhasil!
+        var isTpmHint =
+          lowerBody.indexOf('token') !== -1 ||
+          lowerBody.indexOf('minute') !== -1 ||
+          lowerBody.indexOf('perminute') !== -1 ||
+          lowerBody.indexOf('input') !== -1;
+        if (isTpmHint && !shrunkOnce) {
+          workingPayload = shrinkGeminiPayloadOnTpm_(workingPayload, 10000);
+          shrunkOnce = true;
+        }
+
+        // Jika masih ada model cadangan (mis. gemini-2.5-flash-lite yang punya kuota terpisah),
+        // JANGAN tandai API Key mati permanen di pass pertama—cukup catat di pass terakhir saja!
+        if (isLastModel) {
+          var failInfo = markApiKeyFailure_(ss, cand, code, body);
+          if (failInfo && failInfo.isTemporaryRateLimit) {
+            anyTemporaryRateLimit = true;
+            allFailedDaily = false;
+          } else if (!failInfo || !failInfo.isDailyExhausted) {
+            allFailedDaily = false;
+          }
+        } else {
+          // Cek apakah error ini murni sementara (RPM/TPM)
+          var looksDaily =
+            lowerBody.indexOf('perday') !== -1 ||
+            lowerBody.indexOf('per_day') !== -1 ||
+            lowerBody.indexOf('daily') !== -1;
+          if (!looksDaily) {
+            anyTemporaryRateLimit = true;
+            allFailedDaily = false;
+          }
+        }
+        continue;
+      }
+
+      // Server error sementara (5xx) -> langsung coba key/model berikutnya tanpa lama-lama
       if (code >= 500) {
-        Utilities.sleep(800);
-        if (mIdx < modelsToTry.length - 1) continue;
-        moveToNextKey = true;
-        break;
+        allFailedDaily = false;
+        Utilities.sleep(300);
+        continue;
       }
 
       // Error request lain (misal payload tidak valid)
       throw new Error(lastErr);
     }
+  }
 
-    if (moveToNextKey) {
-      continue;
-    }
+  var triedCount = Object.keys(triedKeysMap).length || tryKeys.length;
+  if (anyTemporaryRateLimit && !allFailedDaily) {
+    throw new Error(
+      '[TEMP_RATE_LIMIT] Lonjakan trafik sementara (RPM/TPM) pada ' +
+        triedCount +
+        ' API Key. Coba lagi dalam ±30 detik. Detail: ' +
+        lastErr
+    );
   }
 
   throw new Error(
-    'Seluruh ' +
+    '[DAILY_QUOTA_EXHAUSTED] Seluruh ' +
       triedCount +
-      ' API Key Gemini aktif di pool sedang mencapai batas kuota / limit (HTTP 429). Silakan tunggu beberapa menit atau tambahkan API Key cadangan di menu Pengaturan > API Key AI. Detail terakhir: ' +
+      ' API Key Gemini aktif di pool sedang mencapai batas kuota harian (HTTP 429). Detail terakhir: ' +
       lastErr
   );
 }
@@ -7148,10 +7468,9 @@ function buildQuotaSummaryAndHistory_(ss, settings, poolSummaryOpt) {
   var activeKeysMultiplier = Math.max(1, poolSummary ? Number(poolSummary.activeKeys) || 1 : 1);
 
   var perKeyReqLimit = Math.max(1, parseInt(settings.quota_daily_limit_requests || '250', 10) || 250);
-  var perKeyTokLimit = Math.max(
-    1000,
-    parseInt(settings.quota_daily_limit_tokens || '250000', 10) || 250000
-  );
+  var rawPerKeyTok = parseInt(settings.quota_daily_limit_tokens || '2000000', 10) || 2000000;
+  // Naikkan otomatis target pantau lama yang terlalu kecil (< 250.000/key) agar tidak memicu peringatan 100% palsu
+  var perKeyTokLimit = rawPerKeyTok < 250000 ? 2000000 : rawPerKeyTok;
   var dailyReqLimit = perKeyReqLimit * activeKeysMultiplier;
   var dailyTokLimit = perKeyTokLimit * activeKeysMultiplier;
 

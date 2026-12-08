@@ -75,9 +75,9 @@ const EMPTY_SETTINGS: BotSettings = {
   drive_folder_url: '',
   gemini_model: 'gemini-2.5-flash',
   gemini_fallback_model: '',
-  rate_limit_max_requests: '15',
+  rate_limit_max_requests: '60',
   rate_limit_window_minutes: '5',
-  rate_limit_cooldown_seconds: '3',
+  rate_limit_cooldown_seconds: '0',
   rate_limit_message:
     '⏳ Mohon menunggu sebentar, silakan kirim pertanyaan kembali dalam {wait_time} agar semua pertanyaan dapat dijawab cepat dan tertib.',
   not_found_message:
@@ -102,26 +102,26 @@ const EMPTY_SETTINGS: BotSettings = {
   admin_group_name: '',
   admin_group_id: '',
   quota_daily_limit_requests: '250',
-  quota_daily_limit_tokens: '250000',
+  quota_daily_limit_tokens: '2000000',
   quota_notify_enabled: 'true',
   quota_notify_mode: 'every_interaction',
   quota_low_threshold_pct: '80',
   quota_check_keywords: 'cek kuota, status kuota, sisa kuota',
   quota_exhausted_message:
     'Mohon maaf, DUWD - WA BOT sedang beristirahat sementara karena batas layanan harian telah tercapai. Insya Allah aktif kembali pada {reset_wita}. Terima kasih atas pengertiannya.',
-  access_restriction_enabled: 'true',
+  access_restriction_enabled: 'false',
   super_admin_numbers: '',
   admin_numbers: '',
   admin_directory_sheet_url: '',
   admin_max_words: '600',
-  admin_max_requests: '30',
+  admin_max_requests: '100',
   admin_window_minutes: '5',
-  admin_cooldown_seconds: '2',
+  admin_cooldown_seconds: '0',
   admin_max_chunks: '18',
   public_max_words: '350',
-  public_max_requests: '10',
+  public_max_requests: '60',
   public_window_minutes: '5',
-  public_cooldown_seconds: '3',
+  public_cooldown_seconds: '0',
   public_max_chunks: '12',
 };
 
@@ -1450,33 +1450,35 @@ export function SettingsDeployTab({
                 onClick={() => {
                   setForm({
                     ...form,
+                    access_restriction_enabled: 'false',
                     max_context_chunks: '22',
-                    rate_limit_max_requests: '15',
+                    quota_daily_limit_tokens: '2000000',
+                    rate_limit_max_requests: '60',
                     rate_limit_window_minutes: '5',
-                    rate_limit_cooldown_seconds: '3',
+                    rate_limit_cooldown_seconds: '0',
                     rate_limit_message:
                       '⏳ Mohon menunggu sebentar, silakan kirim pertanyaan kembali dalam {wait_time} agar semua pertanyaan dapat dijawab cepat dan tertib.',
                     admin_max_words: '600',
-                    admin_max_requests: '30',
+                    admin_max_requests: '100',
                     admin_window_minutes: '5',
-                    admin_cooldown_seconds: '2',
+                    admin_cooldown_seconds: '0',
                     admin_max_chunks: '18',
                     public_max_words: '350',
-                    public_max_requests: '10',
+                    public_max_requests: '60',
                     public_window_minutes: '5',
-                    public_cooldown_seconds: '3',
+                    public_cooldown_seconds: '0',
                     public_max_chunks: '12',
                   });
                   onNotify(
                     'info',
-                    'Preset Cepat & Jawaban Lengkap diisi',
-                    'Klik tombol Simpan Pengaturan di bagian bawah untuk menyimpan ke Google Sheets.'
+                    'Preset Super Cepat & Tanpa Batasan diisi',
+                    'Mode Terbuka (0 dtk jeda, jawaban lengkap & target token 2 juta/key) siap disimpan — klik Simpan Pengaturan di bawah.'
                   );
                 }}
                 className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-xl border border-[#0071E3]/30 bg-[#0071E3]/[0.06] text-xs font-semibold text-[#0071E3] hover:bg-[#0071E3]/[0.12] whitespace-nowrap self-start sm:self-auto cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                Terapkan Preset Cepat &amp; Jawaban Lengkap
+                Terapkan Mode Tanpa Jeda &amp; Tanpa Batasan
               </button>
             </div>
           </section>
