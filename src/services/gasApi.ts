@@ -14,6 +14,54 @@ const STORAGE_URL_KEY = 'duwd_tanya_gas_webapp_url';
 const STORAGE_TOKEN_KEY = 'duwd_tanya_gas_admin_token_v1';
 const STORAGE_DASHBOARD_CACHE_KEY = 'duwd_tanya_dashboard_cache_v1';
 const STORAGE_FAVICON_KEY = 'duwd_tanya_site_favicon';
+const STORAGE_CACHED_GROUPS_KEY = 'duwd_cached_groups_v1';
+
+export interface BotErrorDiagnosis {
+  code: string;
+  title: string;
+  cause: string;
+  solution: string;
+  context: string;
+  raw: string;
+}
+
+export interface BotHealthCheckReport {
+  healthy: boolean;
+  checkedAtWita: string;
+  botActive: boolean;
+  provider: string;
+  deviceName: string;
+  devicePhone: string;
+  deviceStatus: string;
+  webhookUrl: string;
+  liveEngineOk: boolean;
+  liveGroupsCount: number;
+  aiReadyKeys: number;
+  aiActiveKeys: number;
+  issues: string[];
+  diagnosis: BotErrorDiagnosis | null;
+}
+
+export function loadCachedGroupsLocally(): WapisenderGroupItem[] {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_CACHED_GROUPS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as WapisenderGroupItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCachedGroupsLocally(groups: WapisenderGroupItem[]): void {
+  try {
+    if (Array.isArray(groups) && groups.length > 0) {
+      window.localStorage.setItem(STORAGE_CACHED_GROUPS_KEY, JSON.stringify(groups.slice(0, 200)));
+    }
+  } catch {
+    // Abaikan jika storage penuh
+  }
+}
 
 const DEFAULT_FAVICON_SVG =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230071E3'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-weight='700' font-size='26' fill='white'%3ED%3C/text%3E%3C/svg%3E";
@@ -617,15 +665,27 @@ export async function fetchWapisenderGroups(
   webAppUrl: string,
   adminToken: string,
   opts?: { deviceKey?: string; baseUrl?: string }
-): Promise<{ groups: WapisenderGroupItem[]; total: number }> {
-  const res = await postGasAction<{ groups: WapisenderGroupItem[]; total: number }>(
-    webAppUrl,
-    adminToken,
-    'fetchWapisenderGroups',
-    opts || {}
-  );
+): Promise<{
+  groups: WapisenderGroupItem[];
+  total: number;
+  fromCache?: boolean;
+  cachedAtWita?: string;
+  liveError?: string;
+  diagnosis?: BotErrorDiagnosis | null;
+}> {
+  const res = await postGasAction<{
+    groups: WapisenderGroupItem[];
+    total: number;
+    fromCache?: boolean;
+    cachedAtWita?: string;
+    liveError?: string;
+    diagnosis?: BotErrorDiagnosis | null;
+  }>(webAppUrl, adminToken, 'fetchWapisenderGroups', opts || {});
   if (!res.data) {
     throw new Error('Daftar grup Wapisender tidak dikembalikan oleh server.');
+  }
+  if (res.data.groups && res.data.groups.length > 0) {
+    saveCachedGroupsLocally(res.data.groups);
   }
   return res.data;
 }
@@ -643,6 +703,64 @@ export async function fetchWapisenderDeviceInfo(
   );
   if (!res.data) {
     throw new Error('Status perangkat Wapisender tidak dikembalikan oleh server.');
+  }
+  return res.data;
+}
+
+export async function reconnectWapisenderDevice(
+  webAppUrl: string,
+  adminToken: string,
+  opts?: { deviceKey?: string; baseUrl?: string }
+): Promise<{
+  reconnected: boolean;
+  attempts: { path: string; ok: boolean; httpCode: number; error: string }[];
+  health: BotHealthCheckReport;
+}> {
+  const res = await postGasAction<{
+    reconnected: boolean;
+    attempts: { path: string; ok: boolean; httpCode: number; error: string }[];
+    health: BotHealthCheckReport;
+  }>(webAppUrl, adminToken, 'reconnectWapisenderDevice', opts || {});
+  if (!res.data) {
+    throw new Error('Respons pemulihan koneksi Wapisender kosong.');
+  }
+  return res.data;
+}
+
+export async function runBotHealthCheck(
+  webAppUrl: string,
+  adminToken: string,
+  notifyOnError = false
+): Promise<BotHealthCheckReport> {
+  const res = await postGasAction<BotHealthCheckReport>(
+    webAppUrl,
+    adminToken,
+    'runBotHealthCheck',
+    { notifyOnError }
+  );
+  if (!res.data) {
+    throw new Error('Laporan pemeriksaan kesehatan bot kosong.');
+  }
+  return res.data;
+}
+
+export async function installHealthWatchdog(
+  webAppUrl: string,
+  adminToken: string
+): Promise<{
+  installed: boolean;
+  intervalMinutes: number;
+  replacedOldTriggers: number;
+  installedAtWita: string;
+}> {
+  const res = await postGasAction<{
+    installed: boolean;
+    intervalMinutes: number;
+    replacedOldTriggers: number;
+    installedAtWita: string;
+  }>(webAppUrl, adminToken, 'installHealthWatchdog');
+  if (!res.data) {
+    throw new Error('Gagal memasang pengawas kesehatan bot otomatis.');
   }
   return res.data;
 }

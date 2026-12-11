@@ -26,10 +26,13 @@ import {
   fetchWapisenderGroupDetail,
   fetchWapisenderGroupJoinRequests,
   fetchWapisenderGroups,
+  loadCachedGroupsLocally,
+  reconnectWapisenderDevice,
   sendWapisenderInviteMessage,
   updateWapisenderGroupJoinRequests,
   updateWapisenderGroupParticipants,
   validateWapisenderNumbersBatch,
+  type BotErrorDiagnosis,
 } from '../services/gasApi';
 import type {
   AppTab,
@@ -129,9 +132,12 @@ export function GroupsTab({
   );
 
   // --- List & Detail State ---
-  const [groups, setGroups] = useState<WapisenderGroupItem[]>([]);
+  const [groups, setGroups] = useState<WapisenderGroupItem[]>(() => loadCachedGroupsLocally());
   const [loadingGroups, setLoadingGroups] = useState(false);
   const [groupsError, setGroupsError] = useState('');
+  const [groupsDiagnosis, setGroupsDiagnosis] = useState<BotErrorDiagnosis | null>(null);
+  const [groupsFromCacheAt, setGroupsFromCacheAt] = useState('');
+  const [reconnectingDevice, setReconnectingDevice] = useState(false);
   const [checkingDevice, setCheckingDevice] = useState(false);
   const [deviceStatusLabel, setDeviceStatusLabel] = useState('');
   const [manualGroupJid, setManualGroupJid] = useState('');
@@ -209,20 +215,80 @@ export function GroupsTab({
     }
     setLoadingGroups(true);
     setGroupsError('');
+    setGroupsDiagnosis(null);
+    setGroupsFromCacheAt('');
     try {
       const res = await fetchWapisenderGroups(connection.webAppUrl, connection.adminToken);
       setGroups(res.groups);
-      if (!silent) onNotify('success', `${res.total} grup WhatsApp ditemukan`);
+      if (res.fromCache) {
+        setGroupsFromCacheAt(res.cachedAtWita || 'terakhir berhasil');
+        setGroupsError(
+          res.liveError || 'Server Wapisender sementara HTTP 500 — menampilkan daftar grup dari cache.'
+        );
+        if (res.diagnosis) setGroupsDiagnosis(res.diagnosis);
+        if (!silent) {
+          onNotify(
+            'info',
+            `Menampilkan ${res.total} grup dari cache`,
+            'Wapisender sedang HTTP 500. Notifikasi error sudah dikirim/diantrekan ke Grup Admin.'
+          );
+        }
+      } else if (!silent) {
+        onNotify('success', `${res.total} grup WhatsApp ditemukan`);
+      }
       return res.groups;
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
+      const localCached = loadCachedGroupsLocally();
+      if (localCached.length > 0 && groups.length === 0) {
+        setGroups(localCached);
+        setGroupsFromCacheAt('cache lokal perangkat');
+      }
       setGroupsError(msg || 'Gagal memuat daftar grup Wapisender.');
       if (!silent) {
         onNotify('error', 'Gagal memuat daftar grup Wapisender', msg);
       }
-      return [] as WapisenderGroupItem[];
+      return localCached;
     } finally {
       setLoadingGroups(false);
+    }
+  }
+
+  async function handleReconnectWapisender() {
+    if (!connection.connected) return;
+    setReconnectingDevice(true);
+    try {
+      const res = await reconnectWapisenderDevice(connection.webAppUrl, connection.adminToken);
+      const h = res.health;
+      if (h.healthy) {
+        setGroupsError('');
+        setGroupsDiagnosis(null);
+        setDeviceStatusLabel(
+          `${h.deviceName || 'Wapisender'} (${h.devicePhone || '-'}) · Mesin WA: AKTIF (${h.liveGroupsCount} grup)`
+        );
+        onNotify(
+          'success',
+          'Koneksi WhatsApp berhasil dipulihkan!',
+          `Bot aktif, ${h.liveGroupsCount} grup terbaca, ${h.aiReadyKeys} API Key AI siap.`
+        );
+        await handleFetchGroups(true);
+      } else {
+        setGroupsDiagnosis(h.diagnosis);
+        setGroupsError(h.issues.join(' '));
+        setDeviceStatusLabel(
+          `${h.deviceName || 'Wapisender'} · Status DB: ${h.deviceStatus} · Mesin Live: ${h.liveEngineOk ? 'OK' : 'HTTP 500 / Macet'}`
+        );
+        onNotify(
+          'error',
+          'Mesin Wapisender masih membutuhkan Scan QR ulang',
+          h.diagnosis?.solution || h.issues[0] || 'Buka dashboard Wapisender → Disconnect lalu Scan QR ulang.'
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      onNotify('error', 'Gagal memulihkan koneksi Wapisender', msg);
+    } finally {
+      setReconnectingDevice(false);
     }
   }
 
@@ -630,32 +696,49 @@ export function GroupsTab({
     try {
       let targetPhones = list.map((c) => c.normalizedPhone);
 
-      // Langkah 1 (Opsional): Validasi nomor WA aktif terlebih dahulu agar aman & hemat
+      // Langkah 1 (Opsional): Validasi nomor WA aktif terlebih dahulu agar aman & hemat.
+      // Jika Wapisender mengembalikan HTTP 500/503 saat validasi, JANGAN batalkan pembuatan grup —
+      // lewati validasi dan lanjut langsung ke pembuatan grup agar tidak mandek!
       if (preValidateActive) {
         pushLog(`Memvalidasi ${targetPhones.length} nomor WA aktif sebelum membuat grup...`);
         upsertHistory({ statusNote: `Memvalidasi ${targetPhones.length} nomor WA aktif...` });
         updateBgStatus(`Memvalidasi ${targetPhones.length} nomor WA aktif...`);
         const validPhones: string[] = [];
+        let validationFailedWith5xx = false;
         for (let i = 0; i < targetPhones.length; i += 25) {
           if (stopCreateRef.current) break;
           const chunk = targetPhones.slice(i, i + 25);
-          const vRes = await validateWapisenderNumbersBatch(
-            connection.webAppUrl,
-            connection.adminToken,
-            chunk
-          );
-          for (const item of vRes.results) {
-            if (item.valid) validPhones.push(item.phone.replace(/\D/g, ''));
+          try {
+            const vRes = await validateWapisenderNumbersBatch(
+              connection.webAppUrl,
+              connection.adminToken,
+              chunk
+            );
+            for (const item of vRes.results) {
+              if (item.valid) validPhones.push(item.phone.replace(/\D/g, ''));
+            }
+          } catch (valErr) {
+            const vMsg = valErr instanceof Error ? valErr.message : String(valErr);
+            if (/500|502|503|504|timeout|service returned error/i.test(vMsg)) {
+              validationFailedWith5xx = true;
+              pushLog(
+                `Peringatan: Validasi nomor terkena gangguan sementara (${vMsg}). Melewati tahap validasi dan langsung melanjutkan pembuatan grup...`
+              );
+              break;
+            }
+            throw valErr;
           }
         }
-        const skipped = targetPhones.length - validPhones.length;
-        pushLog(
-          `Hasil validasi: ${validPhones.length} nomor aktif${skipped > 0 ? `, ${skipped} nomor tidak aktif dilewati` : ''}.`
-        );
-        targetPhones = validPhones;
-        upsertHistory({ totalTargets: targetPhones.length });
-        if (targetPhones.length === 0) {
-          throw new Error('Tidak ada satu pun nomor WA aktif dari daftar peserta.');
+        if (!validationFailedWith5xx) {
+          const skipped = targetPhones.length - validPhones.length;
+          pushLog(
+            `Hasil validasi: ${validPhones.length} nomor aktif${skipped > 0 ? `, ${skipped} nomor tidak aktif dilewati` : ''}.`
+          );
+          targetPhones = validPhones;
+          upsertHistory({ totalTargets: targetPhones.length });
+          if (targetPhones.length === 0) {
+            throw new Error('Tidak ada satu pun nomor WA aktif dari daftar peserta.');
+          }
         }
       }
 
@@ -665,7 +748,7 @@ export function GroupsTab({
         return;
       }
 
-      // Langkah 2: Buat grup dengan batch peserta awal
+      // Langkah 2: Buat grup dengan batch peserta awal (dengan 1x retry otomatis bila HTTP 500/503)
       const initSize = Math.max(1, Math.min(20, initialCount || 5));
       const initialBatch = targetPhones.slice(0, initSize);
       const remaining = targetPhones.slice(initSize);
@@ -673,12 +756,29 @@ export function GroupsTab({
       pushLog(`Membuat grup "${cleanName}" dengan ${initialBatch.length} peserta awal...`);
       upsertHistory({ statusNote: `Membuat grup (${initialBatch.length} peserta awal)...` });
       updateBgStatus(`Membuat grup dengan ${initialBatch.length} peserta awal...`);
-      const created = await createWapisenderGroup(
-        connection.webAppUrl,
-        connection.adminToken,
-        cleanName,
-        initialBatch
-      );
+      let created: { jid: string; name: string; message: string };
+      try {
+        created = await createWapisenderGroup(
+          connection.webAppUrl,
+          connection.adminToken,
+          cleanName,
+          initialBatch
+        );
+      } catch (createErr1) {
+        const cMsg = createErr1 instanceof Error ? createErr1.message : String(createErr1);
+        if (/500|502|503|504|service returned error/i.test(cMsg) && !stopCreateRef.current) {
+          pushLog(`Server Wapisender sementara sibuk (${cMsg}). Mencoba ulang otomatis dalam 4 detik...`);
+          await sleepMs(4000);
+          created = await createWapisenderGroup(
+            connection.webAppUrl,
+            connection.adminToken,
+            cleanName,
+            initialBatch
+          );
+        } else {
+          throw createErr1;
+        }
+      }
       let newJid = created.jid;
       addedSoFar = initialBatch.length;
       setCreatedGroupJid(newJid);
@@ -949,15 +1049,47 @@ export function GroupsTab({
             </div>
 
             {groupsError && (
-              <div className="rounded-2xl border border-amber-200 bg-amber-50/90 p-3.5 space-y-2.5 text-xs text-amber-900">
-                <p className="font-semibold">Daftar grup belum bisa diambil otomatis</p>
-                <p className="text-[11px] leading-relaxed text-amber-800">{groupsError}</p>
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/90 p-3.5 space-y-2.5 text-xs text-amber-950">
+                <p className="font-semibold">
+                  {groupsDiagnosis?.title || 'Daftar grup belum bisa diambil live'}
+                </p>
+                {groupsFromCacheAt && (
+                  <p className="text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200/80 rounded-lg px-2.5 py-1.5">
+                    Menampilkan {groups.length} grup dari cache ({groupsFromCacheAt}) agar Anda tetap bisa bekerja.
+                  </p>
+                )}
+                {groupsDiagnosis ? (
+                  <div className="space-y-1.5 text-[11px] leading-relaxed text-amber-900">
+                    <p>
+                      <strong>Penyebab:</strong> {groupsDiagnosis.cause}
+                    </p>
+                    <p className="whitespace-pre-line">
+                      <strong>Solusi:</strong>{'\n'}
+                      {groupsDiagnosis.solution}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-[11px] leading-relaxed text-amber-800">{groupsError}</p>
+                )}
                 {deviceStatusLabel && (
                   <p className="text-[11px] font-mono bg-white/80 rounded-lg px-2.5 py-1.5 text-slate-700 border border-amber-200/80">
                     {deviceStatusLabel}
                   </p>
                 )}
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    disabled={reconnectingDevice}
+                    onClick={handleReconnectWapisender}
+                    className="inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-lg bg-[#0071E3] text-white text-[11px] font-semibold hover:bg-[#0062C4] disabled:opacity-50 cursor-pointer"
+                  >
+                    {reconnectingDevice ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3 h-3" />
+                    )}
+                    {reconnectingDevice ? 'Memulihkan...' : 'Pulihkan Koneksi (Reconnect)'}
+                  </button>
                   <button
                     type="button"
                     disabled={checkingDevice}

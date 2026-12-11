@@ -771,6 +771,9 @@ function isAdminAction_(action) {
     updateWapisenderGroupJoinRequests: 1,
     sendWapisenderInviteMessage: 1,
     getGroupActivityStats: 1,
+    reconnectWapisenderDevice: 1,
+    runBotHealthCheck: 1,
+    installHealthWatchdog: 1,
   };
   return Boolean(allowed[String(action || '')]);
 }
@@ -1541,6 +1544,18 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
         send_error: errText.slice(0, 240),
       });
 
+      try {
+        notifyAdminGroupSystemError_(
+          ss,
+          settings,
+          'Webhook duwd-tanya (Pemrosesan AI)',
+          errText,
+          (msg.isGroup ? 'Grup: ' + (msg.groupName || msg.groupId) : 'Japri') +
+            ' · Penanya: ' +
+            (msg.senderName || msg.senderId)
+        );
+      } catch (notifyAiErr) {}
+
       return jsonResponse_({ ok: false, status: 'ERROR', error: errText });
     }
 
@@ -1658,6 +1673,24 @@ function handleMiposWebhook_(payload, queryParams, startMs) {
       send_ok: sendResult.ok,
       send_error: sendResult.error,
     });
+
+    if (sendResult.ok) {
+      try {
+        flushPendingAdminErrorAlerts_(ss, settings);
+      } catch (flushOkErr) {}
+    } else {
+      try {
+        notifyAdminGroupSystemError_(
+          ss,
+          settings,
+          'Pengiriman Balasan WA (duwd-tanya)',
+          sendResult.error || 'Gagal mengirim balasan WhatsApp',
+          (msg.isGroup ? 'Grup: ' + (msg.groupName || msg.groupId) : 'Japri') +
+            ' · Penanya: ' +
+            (msg.senderName || msg.senderId)
+        );
+      } catch (notifySendErr) {}
+    }
 
     // 6E. Notifikasi update kuota & rincian pemakaian token pesan terakhir ke Grup WA Admin
     try {
@@ -2730,9 +2763,9 @@ function wapisenderApiRequest_(settings, method, path, bodyObj, queryObj, reqOpt
         code === 502 ||
         code === 503 ||
         code === 504;
-      if (isTransientReconnect && attempt === 0 && max429Retries > 0) {
+      if (isTransientReconnect && attempt < max429Retries) {
         try {
-          Utilities.sleep(code === 500 ? 2500 : 3500);
+          Utilities.sleep(attempt === 0 ? 1500 : 3500);
         } catch (rcSleepErr) {}
         continue;
       }
@@ -3249,6 +3282,315 @@ function deleteWapisenderMessage_(settings, target, isGroup, messageId, senderJi
   return wapisenderApiRequest_(settings, 'POST', '/message/delete', payload);
 }
 
+var CACHED_GROUPS_PROP_KEY_ = 'DUWD_CACHED_GROUPS_V1';
+var CACHED_GROUPS_AT_PROP_KEY_ = 'DUWD_CACHED_GROUPS_AT_V1';
+var PENDING_ADMIN_ALERTS_PROP_KEY_ = 'DUWD_PENDING_ADMIN_ALERTS_V1';
+var WATCHDOG_LAST_STATE_PROP_KEY_ = 'DUWD_WATCHDOG_LAST_STATE_V1';
+
+function saveCachedGroupsSnapshot_(groupsList) {
+  try {
+    if (!Array.isArray(groupsList) || groupsList.length === 0) return;
+    var slim = groupsList.slice(0, 120).map(function (g) {
+      return {
+        jid: String(g.jid || ''),
+        name: String(g.name || '').slice(0, 90),
+        topic: '',
+        owner: '',
+        participantsCount: Number(g.participantsCount) || 0,
+      };
+    });
+    var jsonStr = JSON.stringify(slim);
+    while (jsonStr.length > 7800 && slim.length > 10) {
+      slim = slim.slice(0, Math.floor(slim.length * 0.8));
+      jsonStr = JSON.stringify(slim);
+    }
+    var props = PropertiesService.getScriptProperties();
+    props.setProperty(CACHED_GROUPS_PROP_KEY_, jsonStr);
+    props.setProperty(CACHED_GROUPS_AT_PROP_KEY_, formatWita_(new Date()));
+  } catch (e) {}
+}
+
+function loadCachedGroupsSnapshot_() {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var raw = props.getProperty(CACHED_GROUPS_PROP_KEY_);
+    var at = props.getProperty(CACHED_GROUPS_AT_PROP_KEY_) || '';
+    if (!raw) return { groups: [], cachedAtWita: '' };
+    var parsed = JSON.parse(raw);
+    return {
+      groups: Array.isArray(parsed) ? parsed : [],
+      cachedAtWita: at,
+    };
+  } catch (e) {
+    return { groups: [], cachedAtWita: '' };
+  }
+}
+
+/**
+ * Mendiagnosa error secara otomatis ke bahasa Indonesia yang jelas:
+ * Error apa, apa penyebabnya, dan langkah solusi cepat bagi Admin.
+ */
+function diagnoseBotError_(contextName, rawError) {
+  var err = String(rawError || 'Error tidak dikenal').trim();
+  var lower = err.toLowerCase();
+  var ctx = String(contextName || 'Layanan DUWD - WA BOT').trim();
+
+  if (
+    lower.indexOf('http 500') !== -1 ||
+    lower.indexOf('service returned error: 500') !== -1 ||
+    lower.indexOf('http 502') !== -1 ||
+    lower.indexOf('http 503') !== -1 ||
+    lower.indexOf('http 504') !== -1
+  ) {
+    return {
+      code: 'WAPISENDER_5XX',
+      title: 'Server / Mesin WhatsApp Wapisender Error (HTTP 500)',
+      cause:
+        'Sesi mesin WhatsApp pada server Wapisender sedang macet (zombie session) atau server internal Wapisender mengalami gangguan sementara—meskipun status di database masih tertulis "connected". Kondisi ini juga menyebabkan pesan duwd-tanya tidak masuk/tidak dibalas.',
+      solution:
+        '1) Klik tombol "Pulihkan Koneksi / Reconnect" di portal bot.duwd.web.id.\n2) Jika tetap HTTP 500, buka dashboard Wapisender → Perangkat → klik Disconnect lalu hubungkan/Scan QR ulang.\n3) Pastikan URL Webhook di dashboard Wapisender mengarah ke URL Web App terbaru dan opsi Webhook Grup aktif.',
+      context: ctx,
+      raw: err.slice(0, 260),
+    };
+  }
+
+  if (
+    lower.indexOf('must be connected') !== -1 ||
+    lower.indexOf('not connected') !== -1 ||
+    lower.indexOf('disconnected') !== -1
+  ) {
+    return {
+      code: 'WAPISENDER_DISCONNECTED',
+      title: 'Perangkat WhatsApp Bot Terputus (Disconnected)',
+      cause:
+        'Tautan WhatsApp pada perangkat Wapisender terputus atau logout dari HP, sehingga bot tidak bisa membaca pesan masuk maupun mengirim balasan.',
+      solution:
+        '1) Buka dashboard Wapisender → menu Perangkat.\n2) Scan ulang QR Code menggunakan HP WhatsApp Bot DUWD.\n3) Setelah status Connected, uji kirim "duwd-tanya halo" di WA.',
+      context: ctx,
+      raw: err.slice(0, 260),
+    };
+  }
+
+  var ctxLower = ctx.toLowerCase();
+  var isGeminiErr =
+    lower.indexOf('gemini') !== -1 ||
+    lower.indexOf('resource_exhausted') !== -1 ||
+    lower.indexOf('quota') !== -1 ||
+    lower.indexOf('kuota') !== -1;
+  if (
+    lower.indexOf('too many attempts') !== -1 ||
+    (!isGeminiErr && lower.indexOf('too many requests') !== -1) ||
+    (!isGeminiErr &&
+      lower.indexOf('429') !== -1 &&
+      (lower.indexOf('wapisender') !== -1 ||
+        ctxLower.indexOf('wapisender') !== -1 ||
+        ctxLower.indexOf('grup') !== -1 ||
+        ctxLower.indexOf('validasi') !== -1 ||
+        ctxLower.indexOf('kirim') !== -1))
+  ) {
+    return {
+      code: 'WAPISENDER_429',
+      title: 'Batas Kecepatan Request Wapisender Tercapai (HTTP 429)',
+      cause: 'Terlalu banyak permintaan API Wapisender dikirim dalam waktu bersamaan.',
+      solution:
+        'Tunggu 30–60 detik lalu coba lagi. Untuk cek nomor atau tambah peserta massal, gunakan batch lebih kecil dan jeda aman.',
+      context: ctx,
+      raw: err.slice(0, 260),
+    };
+  }
+
+  if (
+    lower.indexOf('api_key_invalid') !== -1 ||
+    lower.indexOf('api key not valid') !== -1 ||
+    lower.indexOf('permission_denied') !== -1
+  ) {
+    return {
+      code: 'GEMINI_INVALID_KEY',
+      title: 'API Key Gemini Tidak Valid / Ditolak',
+      cause: 'Salah satu kunci API Gemini kadaluarsa, salah salin, atau dinonaktifkan di Google AI Studio.',
+      solution:
+        'Buka bot.duwd.web.id → Pengaturan → API Key AI, hapus/ganti kunci yang berstatus INVALID dengan API Key baru yang aktif.',
+      context: ctx,
+      raw: err.slice(0, 260),
+    };
+  }
+
+  if (lower.indexOf('quota') !== -1 || lower.indexOf('kuota') !== -1 || lower.indexOf('429') !== -1) {
+    return {
+      code: 'GEMINI_QUOTA',
+      title: 'Batas Kuota / Trafik Gemini AI Tercapai',
+      cause: 'Lonjakan permintaan per menit (RPM/TPM) atau batas kuota harian API Key Gemini tercapai.',
+      solution:
+        '1) Buka Pengaturan → API Key AI → klik "Reset Semua Status Limit" bila limit hanya sementara.\n2) Tambahkan API Key cadangan baru jika semua kuota harian benar-benar habis.',
+      context: ctx,
+      raw: err.slice(0, 260),
+    };
+  }
+
+  if (lower.indexOf('bot sedang nonaktif') !== -1 || lower.indexOf('bot_active') !== -1) {
+    return {
+      code: 'BOT_DISABLED',
+      title: 'Layanan Bot Sedang Nonaktif',
+      cause: 'Sakelar Status Layanan Bot di menu Pengaturan sedang dalam posisi Nonaktif.',
+      solution: 'Buka Pengaturan → Bot & Gateway WA → ubah Status Layanan Bot menjadi Aktif lalu klik Simpan.',
+      context: ctx,
+      raw: err.slice(0, 260),
+    };
+  }
+
+  return {
+    code: 'GENERAL_ERROR',
+    title: 'Gangguan Operasional pada ' + ctx,
+    cause: 'Terjadi kendala teknis saat memproses permintaan pada layanan backend atau gateway.',
+    solution:
+      '1) Buka bot.duwd.web.id → Pengaturan → klik "Cek Kesehatan Bot & Reconnect WA".\n2) Periksa status perangkat di dashboard Wapisender dan status API Key Gemini.\n3) Periksa tab Riwayat untuk detail log terakhir.',
+    context: ctx,
+    raw: err.slice(0, 260),
+  };
+}
+
+function enqueuePendingAdminAlert_(alertObj) {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var raw = props.getProperty(PENDING_ADMIN_ALERTS_PROP_KEY_);
+    var list = [];
+    if (raw) {
+      var parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    }
+    if (list.length > 0 && list[list.length - 1].code === alertObj.code) {
+      list[list.length - 1] = alertObj;
+    } else {
+      list.push(alertObj);
+    }
+    if (list.length > 5) {
+      list = list.slice(list.length - 5);
+    }
+    props.setProperty(PENDING_ADMIN_ALERTS_PROP_KEY_, JSON.stringify(list));
+  } catch (e) {}
+}
+
+/**
+ * Mengirim notifikasi error lengkap (Error, Penyebab, Solusi) ke Grup WA Admin.
+ * Anti-spam 10 menit per jenis error. Jika WA sedang down (HTTP 500), laporan otomatis
+ * disimpan ke antrean dan dikirim segera begitu bot/Wapisender pulih kembali!
+ */
+function notifyAdminGroupSystemError_(ss, settings, contextName, rawError, extraDetail) {
+  var diag = diagnoseBotError_(contextName, rawError);
+  var nowWita = formatWita_(new Date());
+
+  try {
+    var cfg = settings || getSettingsMap_(ss || getSpreadsheet_());
+    var groupId = String(cfg.admin_group_id || '').trim();
+    if (!groupId) return { sent: false, queued: false, diagnosis: diag };
+
+    var dedupKey = 'duwd_err_alert_' + diag.code;
+    var cache = CacheService.getScriptCache();
+    if (cache.get(dedupKey)) {
+      return { sent: false, queued: false, skippedDedup: true, diagnosis: diag };
+    }
+    cache.put(dedupKey, '1', 600);
+
+    var lines = [
+      '🚨 *LAPORAN GANGGUAN DUWD - WA BOT*',
+      '*Waktu:* ' + nowWita + ' WITA',
+      '*Bagian:* ' + diag.context,
+      '',
+      '*Error:* ' + diag.title,
+      '*Penyebab:* ' + diag.cause,
+      '',
+      '*Solusi Cepat:*',
+      diag.solution,
+    ];
+    if (extraDetail) {
+      lines.push('');
+      lines.push('_Konteks: ' + String(extraDetail).slice(0, 140) + '_');
+    }
+    lines.push('_Detail Teknis: ' + diag.raw + '_');
+
+    var messageBody = lines.join('\n');
+    var isGroup = groupId.indexOf('@g.us') !== -1 || groupId.indexOf('-') !== -1;
+    var sendRes = sendMiposMessage_(cfg, groupId, messageBody, isGroup, {
+      simulateTyping: false,
+      isPriority: true,
+    });
+
+    if (sendRes && sendRes.ok) {
+      if (!sendRes.skippedDuplicate) {
+        try {
+          recordWaSentQuota_(ss || getSpreadsheet_(), cfg.gemini_model || 'gemini-2.5-flash', 1);
+        } catch (qE) {}
+      }
+      return { sent: true, queued: false, diagnosis: diag };
+    }
+
+    enqueuePendingAdminAlert_({
+      code: diag.code,
+      timeWita: nowWita,
+      title: diag.title,
+      cause: diag.cause,
+      solution: diag.solution,
+      context: diag.context,
+      raw: diag.raw,
+    });
+    return { sent: false, queued: true, diagnosis: diag };
+  } catch (e) {
+    enqueuePendingAdminAlert_({
+      code: diag.code,
+      timeWita: nowWita,
+      title: diag.title,
+      cause: diag.cause,
+      solution: diag.solution,
+      context: diag.context,
+      raw: diag.raw,
+    });
+    return { sent: false, queued: true, diagnosis: diag };
+  }
+}
+
+function flushPendingAdminErrorAlerts_(ss, settings) {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var raw = props.getProperty(PENDING_ADMIN_ALERTS_PROP_KEY_);
+    if (!raw) return 0;
+    var list = JSON.parse(raw);
+    if (!Array.isArray(list) || list.length === 0) {
+      props.deleteProperty(PENDING_ADMIN_ALERTS_PROP_KEY_);
+      return 0;
+    }
+    var cfg = settings || getSettingsMap_(ss || getSpreadsheet_());
+    var groupId = String(cfg.admin_group_id || '').trim();
+    if (!groupId) return 0;
+
+    var latest = list[list.length - 1];
+    var lines = [
+      '✅ *DUWD - WA BOT SUDAH PULIH & AKTIF KEMBALI*',
+      '*Waktu Pulih:* ' + formatWita_(new Date()) + ' WITA',
+      '',
+      'Sebelumnya sempat terjadi ' + list.length + ' gangguan saat koneksi WA terputus:',
+      '• *Waktu Gangguan:* ' + (latest.timeWita || '-') + ' WITA',
+      '• *Bagian:* ' + (latest.context || '-'),
+      '• *Error:* ' + (latest.title || '-'),
+      '• *Penyebab:* ' + (latest.cause || '-'),
+      '',
+      '*Rekomendasi Pencegahan:*',
+      latest.solution || 'Pastikan sesi perangkat Wapisender tetap stabil.',
+    ];
+    var isGroup = groupId.indexOf('@g.us') !== -1 || groupId.indexOf('-') !== -1;
+    var res = sendMiposMessage_(cfg, groupId, lines.join('\n'), isGroup, {
+      simulateTyping: false,
+      isPriority: true,
+    });
+    if (res && res.ok) {
+      props.deleteProperty(PENDING_ADMIN_ALERTS_PROP_KEY_);
+      return list.length;
+    }
+    return 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
 function fetchWapisenderGroups_(settings) {
   var cred = getWapisenderCredentials_(settings);
   if (!cred.deviceKey) {
@@ -3285,7 +3627,7 @@ function fetchWapisenderGroups_(settings) {
   } else if (Array.isArray(res.data)) {
     rawList = res.data;
   }
-  return rawList
+  var mapped = rawList
     .map(function (g) {
       var jid = String(g.jid || g.id || g.group_jid || g.groupId || '').trim();
       var name = String(g.name || g.subject || g.title || jid || 'Grup Tanpa Nama').trim();
@@ -3308,6 +3650,269 @@ function fetchWapisenderGroups_(settings) {
     .filter(function (item) {
       return Boolean(item.jid);
     });
+  if (mapped.length > 0) {
+    saveCachedGroupsSnapshot_(mapped);
+  }
+  return mapped;
+}
+
+function fetchWapisenderGroupsWithFallback_(ss, settings) {
+  try {
+    var liveGroups = fetchWapisenderGroups_(settings);
+    try {
+      flushPendingAdminErrorAlerts_(ss, settings);
+    } catch (fErr) {}
+    return {
+      groups: liveGroups,
+      total: liveGroups.length,
+      fromCache: false,
+      cachedAtWita: '',
+      liveError: '',
+      diagnosis: null,
+    };
+  } catch (err) {
+    var errMsg = err && err.message ? err.message : String(err);
+    var alertRes = notifyAdminGroupSystemError_(ss, settings, 'Muat Daftar Grup WA', errMsg, '');
+    var cached = loadCachedGroupsSnapshot_();
+    if (cached.groups.length > 0) {
+      return {
+        groups: cached.groups,
+        total: cached.groups.length,
+        fromCache: true,
+        cachedAtWita: cached.cachedAtWita,
+        liveError: errMsg,
+        diagnosis: alertRes.diagnosis || diagnoseBotError_('Muat Daftar Grup WA', errMsg),
+      };
+    }
+    throw err;
+  }
+}
+
+/**
+ * Mencoba memulihkan sesi mesin WhatsApp Wapisender yang macet (HTTP 500 zombie session),
+ * memastikan bot_active = true, dan membersihkan cache routing.
+ */
+function reconnectWapisenderDevice_(ss, settings) {
+  var cfg = settings || getSettingsMap_(ss);
+  var cred = getWapisenderCredentials_(cfg);
+  var attempts = [];
+  var reconnected = false;
+
+  // Pastikan sakelar bot_active menyala
+  if (String(cfg.bot_active || 'true').toLowerCase() !== 'true') {
+    saveSettingsMap_(ss, { bot_active: 'true' });
+    cfg.bot_active = 'true';
+  }
+  try {
+    CacheService.getScriptCache().remove('duwd_fast_routing_v1');
+  } catch (cErr) {}
+
+  if (cred.deviceKey) {
+    var candidatePaths = ['/device/reconnect', '/device/restart', '/device/start'];
+    for (var i = 0; i < candidatePaths.length; i++) {
+      var p = candidatePaths[i];
+      var r = wapisenderApiRequest_(
+        cfg,
+        'POST',
+        p,
+        { device_key: cred.deviceKey },
+        null,
+        { max429Retries: 0 }
+      );
+      attempts.push({ path: p, ok: r.ok, httpCode: r.httpCode || 0, error: r.error || '' });
+      if (r.ok) {
+        reconnected = true;
+        try {
+          Utilities.sleep(2000);
+        } catch (sErr) {}
+        break;
+      }
+    }
+  }
+
+  var health = runBotHealthCheck_(ss, cfg, { notifyOnError: false });
+  return {
+    reconnected: reconnected || health.healthy,
+    attempts: attempts,
+    health: health,
+  };
+}
+
+/**
+ * Pemeriksaan kesehatan menyeluruh: status bot_active, DB Wapisender (/device/info),
+ * uji mesin WA LIVE (/device/groups agar mendeteksi HTTP 500 zombie session),
+ * URL Webhook, dan kesiapan pool API Key Gemini.
+ */
+function runBotHealthCheck_(ss, settings, opts) {
+  var cfg = settings || getSettingsMap_(ss);
+  var notifyOnError = opts && opts.notifyOnError === true;
+  var nowWita = formatWita_(new Date());
+
+  var botActive = String(cfg.bot_active || 'true').toLowerCase() === 'true';
+  var provider = getActiveWaProvider_(cfg);
+  var deviceStatus = 'unknown';
+  var deviceName = '';
+  var devicePhone = '';
+  var webhookUrl = '';
+  var liveEngineOk = false;
+  var liveGroupsCount = 0;
+  var liveError = '';
+
+  if (provider === 'wapisender') {
+    try {
+      var info = getWapisenderDeviceInfo_(cfg);
+      deviceStatus = info.status || 'unknown';
+      deviceName = info.name || info.deviceKey;
+      devicePhone = info.phone || '';
+      webhookUrl = info.webhookUrl || '';
+    } catch (infoErr) {
+      liveError = infoErr && infoErr.message ? infoErr.message : String(infoErr);
+    }
+
+    try {
+      var liveGroups = fetchWapisenderGroups_(cfg);
+      liveEngineOk = true;
+      liveGroupsCount = liveGroups.length;
+    } catch (grpErr) {
+      liveEngineOk = false;
+      liveError = grpErr && grpErr.message ? grpErr.message : String(grpErr);
+    }
+  } else {
+    liveEngineOk = true;
+    deviceStatus = 'rechat-active';
+  }
+
+  var poolSummary = getApiKeyPoolState_(ss).summary;
+  var aiReady = poolSummary.readyKeys > 0;
+  var issues = [];
+
+  if (!botActive) {
+    issues.push('Sakelar bot_active sedang NONAKTIF.');
+  }
+  if (provider === 'wapisender' && !liveEngineOk) {
+    issues.push('Mesin WA Wapisender gagal merespons live (' + liveError + ').');
+  }
+  if (provider === 'wapisender' && !webhookUrl) {
+    issues.push('URL Webhook di perangkat Wapisender kosong — pesan duwd-tanya tidak akan diteruskan ke bot.');
+  }
+  if (!aiReady) {
+    issues.push('Tidak ada API Key Gemini berstatus READY (' + poolSummary.readyKeys + '/' + poolSummary.activeKeys + ').');
+  }
+
+  var healthy = issues.length === 0;
+  var diagnosis = null;
+  if (!healthy) {
+    var primaryErr = !botActive
+      ? 'bot sedang nonaktif (bot_active=false)'
+      : !liveEngineOk
+      ? liveError
+      : !aiReady
+      ? 'Semua API Key Gemini mencapai batas kuota'
+      : issues.join(' | ');
+    diagnosis = diagnoseBotError_('Pemeriksaan Kesehatan Bot', primaryErr);
+    if (notifyOnError) {
+      notifyAdminGroupSystemError_(ss, cfg, 'Pengawas Kesehatan Bot', primaryErr, issues.join(' · '));
+    }
+  } else {
+    try {
+      flushPendingAdminErrorAlerts_(ss, cfg);
+    } catch (flErr) {}
+  }
+
+  return {
+    healthy: healthy,
+    checkedAtWita: nowWita,
+    botActive: botActive,
+    provider: provider,
+    deviceName: deviceName,
+    devicePhone: devicePhone,
+    deviceStatus: deviceStatus,
+    webhookUrl: webhookUrl,
+    liveEngineOk: liveEngineOk,
+    liveGroupsCount: liveGroupsCount,
+    aiReadyKeys: poolSummary.readyKeys,
+    aiActiveKeys: poolSummary.activeKeys,
+    issues: issues,
+    diagnosis: diagnosis,
+  };
+}
+
+function installHealthWatchdogTrigger_() {
+  var triggers = ScriptApp.getProjectTriggers();
+  var removed = 0;
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction && triggers[i].getHandlerFunction() === 'runBotHealthWatchdog') {
+      ScriptApp.deleteTrigger(triggers[i]);
+      removed++;
+    }
+  }
+  ScriptApp.newTrigger('runBotHealthWatchdog').timeBased().everyMinutes(10).create();
+  return {
+    installed: true,
+    intervalMinutes: 10,
+    replacedOldTriggers: removed,
+    installedAtWita: formatWita_(new Date()),
+  };
+}
+
+/**
+ * Fungsi Trigger otomatis (setiap 10 menit) untuk mengawasi kesehatan bot.
+ * Mendeteksi HTTP 500 zombie session, mencoba reconnect otomatis, mengirim laporan
+ * Error + Penyebab + Solusi ke Grup Admin, dan memberi kabar segera saat bot kembali normal.
+ */
+function runBotHealthWatchdog() {
+  var ss = getSpreadsheet_();
+  var settings = getSettingsMap_(ss);
+  var props = PropertiesService.getScriptProperties();
+  var prevState = props.getProperty(WATCHDOG_LAST_STATE_PROP_KEY_) || 'HEALTHY';
+
+  var report = runBotHealthCheck_(ss, settings, { notifyOnError: false });
+  if (!report.healthy) {
+    // Coba pulihkan otomatis sekali bila mesin WA macet
+    if (!report.liveEngineOk && getActiveWaProvider_(settings) === 'wapisender') {
+      try {
+        var rec = reconnectWapisenderDevice_(ss, settings);
+        if (rec && rec.health && rec.health.healthy) {
+          report = rec.health;
+        }
+      } catch (recErr) {}
+    }
+  }
+
+  if (!report.healthy) {
+    props.setProperty(WATCHDOG_LAST_STATE_PROP_KEY_, 'ERROR');
+    var errJoined = report.issues.join(' | ');
+    notifyAdminGroupSystemError_(ss, settings, 'Pengawas Otomatis (10 Menit)', errJoined, '');
+    return report;
+  }
+
+  if (prevState === 'ERROR') {
+    props.setProperty(WATCHDOG_LAST_STATE_PROP_KEY_, 'HEALTHY');
+    var flushed = flushPendingAdminErrorAlerts_(ss, settings);
+    if (flushed === 0) {
+      var groupId = String(settings.admin_group_id || '').trim();
+      if (groupId) {
+        var isGroup = groupId.indexOf('@g.us') !== -1 || groupId.indexOf('-') !== -1;
+        sendMiposMessage_(
+          settings,
+          groupId,
+          '✅ *DUWD - WA BOT KEMBALI NORMAL*\n*Waktu:* ' +
+            formatWita_(new Date()) +
+            ' WITA\nMesin WhatsApp (' +
+            (report.deviceName || 'Wapisender') +
+            ') dan ' +
+            report.aiReadyKeys +
+            ' API Key AI aktif serta siap melayani perintah *duwd-tanya*.',
+          isGroup,
+          { simulateTyping: false, isPriority: true }
+        );
+      }
+    }
+  } else {
+    props.setProperty(WATCHDOG_LAST_STATE_PROP_KEY_, 'HEALTHY');
+    flushPendingAdminErrorAlerts_(ss, settings);
+  }
+  return report;
 }
 
 function getWapisenderDeviceInfo_(settings) {
@@ -4936,13 +5541,10 @@ function handleAdminAction_(payload, queryParams) {
     if (payload.baseUrl) {
       settingsGrp.wapisender_base_url = String(payload.baseUrl).trim();
     }
-    var groupsList = fetchWapisenderGroups_(settingsGrp);
+    var grpPayload = fetchWapisenderGroupsWithFallback_(ss, settingsGrp);
     return jsonResponse_({
       ok: true,
-      data: {
-        groups: groupsList,
-        total: groupsList.length,
-      },
+      data: grpPayload,
     });
   }
 
@@ -4972,32 +5574,65 @@ function handleAdminAction_(payload, queryParams) {
   if (action === 'validateWapisenderNumbers') {
     var settingsVal = getSettingsMap_(ss);
     var phonesInput = Array.isArray(payload.phones) ? payload.phones : [];
-    var resultsVal = validateWapisenderNumbers_(settingsVal, phonesInput);
-    return jsonResponse_({
-      ok: true,
-      data: {
-        results: resultsVal,
-        total: resultsVal.length,
-      },
-    });
+    try {
+      var resultsVal = validateWapisenderNumbers_(settingsVal, phonesInput);
+      return jsonResponse_({
+        ok: true,
+        data: {
+          results: resultsVal,
+          total: resultsVal.length,
+        },
+      });
+    } catch (valErr) {
+      notifyAdminGroupSystemError_(
+        ss,
+        settingsVal,
+        'Validasi Nomor WA',
+        valErr && valErr.message ? valErr.message : String(valErr),
+        'Jumlah batch: ' + phonesInput.length + ' nomor'
+      );
+      throw valErr;
+    }
   }
 
   if (action === 'getWapisenderGroupInfo') {
     var settingsGInfo = getSettingsMap_(ss);
-    var gInfo = getWapisenderGroupInfo_(ss, settingsGInfo, payload.groupJid);
-    return jsonResponse_({
-      ok: true,
-      data: gInfo,
-    });
+    try {
+      var gInfo = getWapisenderGroupInfo_(ss, settingsGInfo, payload.groupJid);
+      return jsonResponse_({
+        ok: true,
+        data: gInfo,
+      });
+    } catch (gInfoErr) {
+      notifyAdminGroupSystemError_(
+        ss,
+        settingsGInfo,
+        'Ambil Detail Peserta Grup',
+        gInfoErr && gInfoErr.message ? gInfoErr.message : String(gInfoErr),
+        'Grup: ' + String(payload.groupJid || '')
+      );
+      throw gInfoErr;
+    }
   }
 
   if (action === 'createWapisenderGroup') {
     var settingsGCreate = getSettingsMap_(ss);
-    var created = createWapisenderGroup_(settingsGCreate, payload.name, payload.participants);
-    return jsonResponse_({
-      ok: true,
-      data: created,
-    });
+    try {
+      var created = createWapisenderGroup_(settingsGCreate, payload.name, payload.participants);
+      return jsonResponse_({
+        ok: true,
+        data: created,
+      });
+    } catch (gCreateErr) {
+      notifyAdminGroupSystemError_(
+        ss,
+        settingsGCreate,
+        'Buat Grup WhatsApp Baru',
+        gCreateErr && gCreateErr.message ? gCreateErr.message : String(gCreateErr),
+        'Nama grup: ' + String(payload.name || '')
+      );
+      throw gCreateErr;
+    }
   }
 
   if (action === 'updateWapisenderGroupParticipants') {
@@ -5074,6 +5709,40 @@ function handleAdminAction_(payload, queryParams) {
     return jsonResponse_({
       ok: true,
       data: { items: actList, totalTracked: actList.length },
+    });
+  }
+
+  if (action === 'reconnectWapisenderDevice') {
+    var settingsRec = getSettingsMap_(ss);
+    if (payload.deviceKey) {
+      settingsRec.wapisender_device_key = String(payload.deviceKey).trim();
+    }
+    if (payload.baseUrl) {
+      settingsRec.wapisender_base_url = String(payload.baseUrl).trim();
+    }
+    var recResult = reconnectWapisenderDevice_(ss, settingsRec);
+    return jsonResponse_({
+      ok: true,
+      data: recResult,
+    });
+  }
+
+  if (action === 'runBotHealthCheck') {
+    var settingsHealth = getSettingsMap_(ss);
+    var healthReport = runBotHealthCheck_(ss, settingsHealth, {
+      notifyOnError: Boolean(payload.notifyOnError),
+    });
+    return jsonResponse_({
+      ok: true,
+      data: healthReport,
+    });
+  }
+
+  if (action === 'installHealthWatchdog') {
+    var wdRes = installHealthWatchdogTrigger_();
+    return jsonResponse_({
+      ok: true,
+      data: wdRes,
     });
   }
 

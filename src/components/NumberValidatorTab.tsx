@@ -303,11 +303,32 @@ export function NumberValidatorTab({
         if (stopRef.current) break;
         const slice = workingList.slice(i, i + safeBatch);
         const phones = slice.map((c) => c.normalizedPhone);
-        const res = await validateWapisenderNumbersBatch(
-          connection.webAppUrl,
-          connection.adminToken,
-          phones
-        );
+        let res: { results: { phone: string; valid: boolean; jid: string }[]; total: number };
+        try {
+          res = await validateWapisenderNumbersBatch(
+            connection.webAppUrl,
+            connection.adminToken,
+            phones
+          );
+        } catch (batchErr) {
+          const bMsg = batchErr instanceof Error ? batchErr.message : String(batchErr);
+          if (/500|502|503|504|service returned error/i.test(bMsg) && phones.length > 5) {
+            const subResults: { phone: string; valid: boolean; jid: string }[] = [];
+            for (let s = 0; s < phones.length; s += 5) {
+              if (stopRef.current) break;
+              await new Promise((r) => window.setTimeout(r, 2500));
+              const subRes = await validateWapisenderNumbersBatch(
+                connection.webAppUrl,
+                connection.adminToken,
+                phones.slice(s, s + 5)
+              );
+              subResults.push(...subRes.results);
+            }
+            res = { results: subResults, total: subResults.length };
+          } else {
+            throw batchErr;
+          }
+        }
 
         const resultMap = new Map<string, { valid: boolean; jid: string }>();
         for (const row of res.results) {

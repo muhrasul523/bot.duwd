@@ -37,12 +37,15 @@ import {
   fetchWapisenderDeviceInfo,
   fetchWapisenderGroups,
   initSpreadsheetStructure,
+  installHealthWatchdog,
   loadSavedFavicon,
   rasterizeImageToFaviconPng,
+  reconnectWapisenderDevice,
   saveBotSettings,
   saveFaviconLocally,
   saveGatewayApiSecret,
   sendTestAdminGroupMessage,
+  type BotHealthCheckReport,
 } from '../services/gasApi';
 import type {
   BotSettings,
@@ -160,6 +163,10 @@ export function SettingsDeployTab({
   const [savingRechatSecret, setSavingRechatSecret] = useState(false);
   const [checkingDevice, setCheckingDevice] = useState(false);
   const [deviceInfo, setDeviceInfo] = useState<WapisenderDeviceInfo | null>(null);
+  const [reconnectingBot, setReconnectingBot] = useState(false);
+  const [healthReport, setHealthReport] = useState<BotHealthCheckReport | null>(null);
+  const [installingWatchdog, setInstallingWatchdog] = useState(false);
+  const [watchdogInstalledAt, setWatchdogInstalledAt] = useState('');
   const [loadingGroups, setLoadingGroups] = useState(false);
   const [wapiGroups, setWapiGroups] = useState<WapisenderGroupItem[]>([]);
   const [showGroupPicker, setShowGroupPicker] = useState(false);
@@ -397,6 +404,67 @@ export function SettingsDeployTab({
       );
     } finally {
       setCheckingDevice(false);
+    }
+  }
+
+  async function handleReconnectAndHealthCheck() {
+    if (!connection.connected) {
+      onNotify('info', 'Hubungkan portal terlebih dahulu');
+      return;
+    }
+    setReconnectingBot(true);
+    try {
+      const res = await reconnectWapisenderDevice(connection.webAppUrl, connection.adminToken, {
+        deviceKey: (form.wapisender_device_key || '').trim() || undefined,
+        baseUrl: (form.wapisender_base_url || 'https://wapisender.id/api').trim(),
+      });
+      setHealthReport(res.health);
+      if (res.health.healthy) {
+        onNotify(
+          'success',
+          'Bot sehat & koneksi WhatsApp aktif!',
+          `Mesin WA live OK (${res.health.liveGroupsCount} grup), ${res.health.aiReadyKeys} API Key AI siap.`
+        );
+      } else {
+        onNotify(
+          'error',
+          res.health.diagnosis?.title || 'Ditemukan gangguan pada mesin bot',
+          res.health.diagnosis?.cause || res.health.issues[0] || ''
+        );
+      }
+    } catch (err) {
+      onNotify(
+        'error',
+        'Gagal menjalankan pemeriksaan & pemulihan bot',
+        err instanceof Error ? err.message : ''
+      );
+    } finally {
+      setReconnectingBot(false);
+    }
+  }
+
+  async function handleInstallWatchdog() {
+    if (!connection.connected) {
+      onNotify('info', 'Hubungkan portal terlebih dahulu');
+      return;
+    }
+    setInstallingWatchdog(true);
+    try {
+      const res = await installHealthWatchdog(connection.webAppUrl, connection.adminToken);
+      setWatchdogInstalledAt(res.installedAtWita);
+      onNotify(
+        'success',
+        `Pengawas Otomatis aktif (setiap ${res.intervalMinutes} menit)`,
+        'Jika terjadi HTTP 500 atau bot tidak aktif, sistem otomatis mencoba reconnect & melapor ke Grup Admin.'
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        'Gagal mengaktifkan pengawas otomatis',
+        err instanceof Error ? err.message : ''
+      );
+    } finally {
+      setInstallingWatchdog(false);
     }
   }
 
@@ -966,6 +1034,120 @@ export function SettingsDeployTab({
                     </span>
                   </div>
                 )}
+
+                {/* Pemulihan Koneksi Anti-HTTP 500 & Watchdog Notifikasi Error ke Grup Admin */}
+                <div className="rounded-2xl border border-slate-200/80 bg-white/90 p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-900">
+                        Pemulihan Koneksi (Anti-HTTP 500) &amp; Notifikasi Error ke Grup Admin
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                        Menguji mesin WA live (mendeteksi sesi macet meski status terlihat
+                        connected), memulihkan koneksi, serta mengaktifkan pengawas otomatis tiap 10
+                        menit yang mengirim laporan Error + Penyebab + Solusi ke Grup Admin.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!connection.connected || reconnectingBot}
+                      onClick={handleReconnectAndHealthCheck}
+                      className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-xl bg-[#0071E3] text-white text-xs font-semibold hover:bg-[#0062C4] disabled:opacity-50 cursor-pointer"
+                    >
+                      {reconnectingBot ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      {reconnectingBot
+                        ? 'Memeriksa & Memulihkan...'
+                        : 'Cek Kesehatan Bot & Reconnect WA'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!connection.connected || installingWatchdog}
+                      onClick={handleInstallWatchdog}
+                      className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                    >
+                      {installingWatchdog ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0071E3]" />
+                      ) : (
+                        <Bell className="w-3.5 h-3.5 text-[#0071E3]" />
+                      )}
+                      {installingWatchdog
+                        ? 'Mengaktifkan...'
+                        : 'Aktifkan Pengawas Error Otomatis (10 Menit)'}
+                    </button>
+                  </div>
+                  {watchdogInstalledAt && (
+                    <p className="text-[11px] text-emerald-700 font-medium">
+                      Pengawas otomatis aktif sejak {watchdogInstalledAt} WITA (cek setiap 10
+                      menit).
+                    </p>
+                  )}
+                  {healthReport && (
+                    <div
+                      className={`rounded-xl border p-3.5 text-xs space-y-2 ${
+                        healthReport.healthy
+                          ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
+                          : 'border-amber-200 bg-amber-50/90 text-amber-950'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="font-semibold">
+                          {healthReport.healthy
+                            ? 'Semua Sistem Sehat & Bot Aktif'
+                            : healthReport.diagnosis?.title || 'Ditemukan Gangguan pada Bot'}
+                        </p>
+                        <span className="font-mono text-[11px] opacity-80">
+                          {healthReport.checkedAtWita} WITA
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                        <p>
+                          <strong>Sakelar Bot:</strong>{' '}
+                          {healthReport.botActive ? 'Aktif' : 'Nonaktif'}
+                        </p>
+                        <p>
+                          <strong>Status DB Device:</strong> {healthReport.deviceStatus || '-'}
+                        </p>
+                        <p>
+                          <strong>Mesin WA Live:</strong>{' '}
+                          {healthReport.liveEngineOk
+                            ? `Aktif (${healthReport.liveGroupsCount} grup terbaca)`
+                            : 'Macet / HTTP 500'}
+                        </p>
+                        <p>
+                          <strong>API Key AI Siap:</strong> {healthReport.aiReadyKeys} /{' '}
+                          {healthReport.aiActiveKeys}
+                        </p>
+                      </div>
+                      {healthReport.webhookUrl ? (
+                        <p className="text-[11px] font-mono break-all opacity-90">
+                          Webhook: {healthReport.webhookUrl}
+                        </p>
+                      ) : (
+                        <p className="text-[11px] font-semibold text-rose-700">
+                          Peringatan: URL Webhook di Wapisender kosong — pesan duwd-tanya tidak akan
+                          diteruskan ke bot!
+                        </p>
+                      )}
+                      {healthReport.diagnosis && (
+                        <div className="pt-1.5 border-t border-amber-200/80 space-y-1 text-[11px] leading-relaxed">
+                          <p>
+                            <strong>Penyebab:</strong> {healthReport.diagnosis.cause}
+                          </p>
+                          <p className="whitespace-pre-line">
+                            <strong>Solusi:</strong>{'\n'}
+                            {healthReport.diagnosis.solution}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
 
                 {/* Secure WAPISENDER_API_KEY saver */}
                 <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 space-y-2.5">
