@@ -3348,7 +3348,7 @@ function diagnoseBotError_(contextName, rawError) {
       cause:
         'Sesi mesin WhatsApp pada server Wapisender sedang macet (zombie session) atau server internal Wapisender mengalami gangguan sementara—meskipun status di database masih tertulis "connected". Kondisi ini juga menyebabkan pesan duwd-tanya tidak masuk/tidak dibalas.',
       solution:
-        '1) Klik tombol "Pulihkan Koneksi / Reconnect" di portal bot.duwd.web.id.\n2) Jika tetap HTTP 500, buka dashboard Wapisender → Perangkat → klik Disconnect lalu hubungkan/Scan QR ulang.\n3) Pastikan URL Webhook di dashboard Wapisender mengarah ke URL Web App terbaru dan opsi Webhook Grup aktif.',
+        '1) Error HTTP 500 ini berasal dari server/sesi Wapisender (bukan bug portal).\n2) Buka dashboard https://wapisender.id → menu Perangkat (Devices) → klik Disconnect pada perangkat bot, tunggu 10 detik, lalu hubungkan / Scan QR ulang dari HP WA Bot.\n3) Jika seluruh perangkat di Wapisender tetap HTTP 500 (server Wapisender sedang gangguan), Anda bisa beralih sementara ke gateway cadangan "ReChat / MiPOS" di menu Pengaturan → Bot & Gateway WA.',
       context: ctx,
       raw: err.slice(0, 260),
     };
@@ -3493,7 +3493,7 @@ function notifyAdminGroupSystemError_(ss, settings, contextName, rawError, extra
 
     var lines = [
       '🚨 *LAPORAN GANGGUAN DUWD - WA BOT*',
-      '*Waktu:* ' + nowWita + ' WITA',
+      '*Waktu:* ' + nowWita,
       '*Bagian:* ' + diag.context,
       '',
       '*Error:* ' + diag.title,
@@ -3565,10 +3565,10 @@ function flushPendingAdminErrorAlerts_(ss, settings) {
     var latest = list[list.length - 1];
     var lines = [
       '✅ *DUWD - WA BOT SUDAH PULIH & AKTIF KEMBALI*',
-      '*Waktu Pulih:* ' + formatWita_(new Date()) + ' WITA',
+      '*Waktu Pulih:* ' + formatWita_(new Date()),
       '',
       'Sebelumnya sempat terjadi ' + list.length + ' gangguan saat koneksi WA terputus:',
-      '• *Waktu Gangguan:* ' + (latest.timeWita || '-') + ' WITA',
+      '• *Waktu Gangguan:* ' + (latest.timeWita || '-'),
       '• *Bagian:* ' + (latest.context || '-'),
       '• *Error:* ' + (latest.title || '-'),
       '• *Penyebab:* ' + (latest.cause || '-'),
@@ -3830,6 +3830,7 @@ function runBotHealthCheck_(ss, settings, opts) {
     webhookUrl: webhookUrl,
     liveEngineOk: liveEngineOk,
     liveGroupsCount: liveGroupsCount,
+    liveError: liveError,
     aiReadyKeys: poolSummary.readyKeys,
     aiActiveKeys: poolSummary.activeKeys,
     issues: issues,
@@ -3898,7 +3899,7 @@ function runBotHealthWatchdog() {
           groupId,
           '✅ *DUWD - WA BOT KEMBALI NORMAL*\n*Waktu:* ' +
             formatWita_(new Date()) +
-            ' WITA\nMesin WhatsApp (' +
+            '\nMesin WhatsApp (' +
             (report.deviceName || 'Wapisender') +
             ') dan ' +
             report.aiReadyKeys +

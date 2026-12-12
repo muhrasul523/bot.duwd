@@ -165,6 +165,7 @@ export function SettingsDeployTab({
   const [deviceInfo, setDeviceInfo] = useState<WapisenderDeviceInfo | null>(null);
   const [reconnectingBot, setReconnectingBot] = useState(false);
   const [healthReport, setHealthReport] = useState<BotHealthCheckReport | null>(null);
+  const [reconnectNote, setReconnectNote] = useState('');
   const [installingWatchdog, setInstallingWatchdog] = useState(false);
   const [watchdogInstalledAt, setWatchdogInstalledAt] = useState('');
   const [loadingGroups, setLoadingGroups] = useState(false);
@@ -419,6 +420,12 @@ export function SettingsDeployTab({
         baseUrl: (form.wapisender_base_url || 'https://wapisender.id/api').trim(),
       });
       setHealthReport(res.health);
+      const anyAttemptOk = Array.isArray(res.attempts) && res.attempts.some((a) => a.ok);
+      setReconnectNote(
+        anyAttemptOk
+          ? 'Permintaan reconnect diterima oleh Wapisender.'
+          : 'API Wapisender tidak mengizinkan reconnect jarak jauh (wajib Disconnect → Scan QR ulang langsung di dashboard wapisender.id).'
+      );
       if (res.health.healthy) {
         onNotify(
           'success',
@@ -1083,8 +1090,7 @@ export function SettingsDeployTab({
                   </div>
                   {watchdogInstalledAt && (
                     <p className="text-[11px] text-emerald-700 font-medium">
-                      Pengawas otomatis aktif sejak {watchdogInstalledAt} WITA (cek setiap 10
-                      menit).
+                      Pengawas otomatis aktif sejak {watchdogInstalledAt} (cek setiap 10 menit).
                     </p>
                   )}
                   {healthReport && (
@@ -1102,7 +1108,7 @@ export function SettingsDeployTab({
                             : healthReport.diagnosis?.title || 'Ditemukan Gangguan pada Bot'}
                         </p>
                         <span className="font-mono text-[11px] opacity-80">
-                          {healthReport.checkedAtWita} WITA
+                          {healthReport.checkedAtWita}
                         </span>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
@@ -1117,7 +1123,7 @@ export function SettingsDeployTab({
                           <strong>Mesin WA Live:</strong>{' '}
                           {healthReport.liveEngineOk
                             ? `Aktif (${healthReport.liveGroupsCount} grup terbaca)`
-                            : 'Macet / HTTP 500'}
+                            : 'Macet / HTTP 500 (dari server Wapisender)'}
                         </p>
                         <p>
                           <strong>API Key AI Siap:</strong> {healthReport.aiReadyKeys} /{' '}
@@ -1125,17 +1131,39 @@ export function SettingsDeployTab({
                         </p>
                       </div>
                       {healthReport.webhookUrl ? (
-                        <p className="text-[11px] font-mono break-all opacity-90">
-                          Webhook: {healthReport.webhookUrl}
-                        </p>
+                        <div className="text-[11px] space-y-0.5">
+                          <p className="font-mono break-all opacity-90">
+                            Webhook: {healthReport.webhookUrl}
+                          </p>
+                          {connection.webAppUrl &&
+                            (healthReport.webhookUrl.split('?')[0].trim() ===
+                            connection.webAppUrl.split('?')[0].trim() ? (
+                              <p className="text-emerald-700 font-medium">
+                                URL Webhook cocok dengan URL Web App portal saat ini.
+                              </p>
+                            ) : (
+                              <p className="text-rose-700 font-semibold">
+                                Perhatian: URL Webhook di Wapisender berbeda dengan URL Web App
+                                portal — segera perbarui di dashboard Wapisender!
+                              </p>
+                            ))}
+                        </div>
                       ) : (
                         <p className="text-[11px] font-semibold text-rose-700">
                           Peringatan: URL Webhook di Wapisender kosong — pesan duwd-tanya tidak akan
                           diteruskan ke bot!
                         </p>
                       )}
+                      {!healthReport.healthy && healthReport.liveError && (
+                        <p className="text-[11px] font-mono bg-white/80 rounded-lg px-2.5 py-1.5 text-slate-700 border border-amber-200/80 break-all">
+                          Respons Wapisender: {healthReport.liveError}
+                        </p>
+                      )}
+                      {!healthReport.healthy && reconnectNote && (
+                        <p className="text-[11px] font-medium text-amber-900">{reconnectNote}</p>
+                      )}
                       {healthReport.diagnosis && (
-                        <div className="pt-1.5 border-t border-amber-200/80 space-y-1 text-[11px] leading-relaxed">
+                        <div className="pt-1.5 border-t border-amber-200/80 space-y-1.5 text-[11px] leading-relaxed">
                           <p>
                             <strong>Penyebab:</strong> {healthReport.diagnosis.cause}
                           </p>
@@ -1143,6 +1171,18 @@ export function SettingsDeployTab({
                             <strong>Solusi:</strong>{'\n'}
                             {healthReport.diagnosis.solution}
                           </p>
+                          {!healthReport.liveEngineOk && (
+                            <div className="pt-1 flex flex-wrap items-center gap-2">
+                              <a
+                                href="https://wapisender.id"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-lg bg-amber-900 text-white text-[11px] font-semibold hover:bg-amber-800"
+                              >
+                                Buka Dashboard Wapisender (Disconnect &amp; Scan QR)
+                              </a>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>

@@ -36,6 +36,7 @@ export interface BotHealthCheckReport {
   webhookUrl: string;
   liveEngineOk: boolean;
   liveGroupsCount: number;
+  liveError?: string;
   aiReadyKeys: number;
   aiActiveKeys: number;
   issues: string[];
